@@ -168,7 +168,7 @@ export function AutomatedScreening({ slug }: { slug: string }) {
       const config = JSON.stringify({ selected, targets, useLuna, lookupLimit })
       if (startRequest.current?.config !== config) startRequest.current = { config, id: crypto.randomUUID() }
       const data = await jsonResponse(await fetch(base, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requestId: startRequest.current!.id, packageIds: selected, targetCountries: targets, useLuna: useLuna && lookupAvailable, lookupLimit }) }))
+        body: JSON.stringify({ requestId: startRequest.current!.id, packageIds: selected, targetCountries: targets, useLuna: useLuna && lookupAvailable, lookupLimit: useLuna && lookupAvailable ? lookupLimit : 0 }) }))
       startRequest.current = null
       chooseRun(data.run.id); setView("results")
       await refreshOverview()
