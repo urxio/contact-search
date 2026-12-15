@@ -1,5 +1,21 @@
 import { parseOriginResponse, type SurnameOrigin } from "@/lib/surname-origins"
 
+// Carries only the HTTP status and Retry-After delay, never provider bodies or keys.
+export class SurnameResearchHttpError extends Error {
+  constructor(public status: number, public retryAfterSeconds: number | null) {
+    super(`OpenRouter origin research returned HTTP ${status}`)
+    this.name = "SurnameResearchHttpError"
+  }
+}
+
+export function parseRetryAfter(value: string | null, now = Date.now()): number | null {
+  if (!value) return null
+  const trimmed = value.trim()
+  if (/^\d+$/.test(trimmed)) return Number(trimmed)
+  const date = Date.parse(trimmed)
+  return Number.isNaN(date) ? null : Math.max(0, Math.ceil((date - now) / 1000))
+}
+
 export async function researchSurnameOrigins(surname: string, key: string, limit = 2): Promise<SurnameOrigin[]> {
   const response = await fetch("https://openrouter.ai/api/v1/responses", {
     method: "POST",
@@ -31,6 +47,6 @@ export async function researchSurnameOrigins(surname: string, key: string, limit
       input: JSON.stringify({ surname }),
     }),
   })
-  if (!response.ok) throw new Error(`OpenRouter origin research returned HTTP ${response.status}`)
+  if (!response.ok) throw new SurnameResearchHttpError(response.status, parseRetryAfter(response.headers.get("retry-after")))
   return parseOriginResponse(await response.json(), limit)
 }

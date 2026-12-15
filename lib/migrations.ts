@@ -383,6 +383,29 @@ const migrations: Migration[] = [{
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY(surname,version)
     )`)
   }
+},{
+  version:26,name:"screening throughput, backoff and timing",async run(client){
+    await client.query(`ALTER TABLE screening_tasks
+      ADD COLUMN contact_count INT NOT NULL DEFAULT 0 CHECK(contact_count>=0),
+      ADD COLUMN resolution TEXT CHECK(resolution IN ('dictionary','manual_cache','evidence_cache','luna','failed','not_researched')),
+      ADD COLUMN not_before TIMESTAMPTZ,
+      ADD COLUMN last_outcome TEXT,
+      ADD COLUMN last_http_status INT,
+      ADD COLUMN last_duration_ms INT CHECK(last_duration_ms>=0),
+      ADD COLUMN total_duration_ms BIGINT NOT NULL DEFAULT 0 CHECK(total_duration_ms>=0),
+      ADD COLUMN researched_at TIMESTAMPTZ`)
+    // Existing runs keep working; their surnames simply gain impact ordering.
+    await client.query(`UPDATE screening_tasks t SET contact_count=counted.count
+      FROM (SELECT run_id,surname,count(*)::int count FROM screening_items GROUP BY run_id,surname) counted
+      WHERE counted.run_id=t.run_id AND counted.surname=t.surname`)
+    await client.query(`CREATE INDEX screening_tasks_queue_idx ON screening_tasks(run_id,contact_count DESC,surname) WHERE status<>'done'`)
+    await client.query(`CREATE INDEX screening_evidence_active_lease_idx ON screening_surname_evidence(lease_until) WHERE lease_until IS NOT NULL`)
+    // One shared row records a provider-wide cooldown after rate limiting.
+    await client.query(`CREATE TABLE screening_provider_state (
+      id SMALLINT PRIMARY KEY CHECK(id=1), cooldown_until TIMESTAMPTZ, last_rate_limited_at TIMESTAMPTZ
+    )`)
+    await client.query(`INSERT INTO screening_provider_state(id) VALUES(1)`)
+  }
 }]
 
 const LATEST_MIGRATION_VERSION = migrations[migrations.length - 1].version

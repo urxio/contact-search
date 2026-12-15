@@ -73,6 +73,16 @@ flags, submissions, or territory completion. No numerical origin dataset is conf
 so origin percentages are not fabricated. A country association describes a surname,
 not the contact's nationality or language.
 
+Each run works in up to three parallel lanes, researching the surnames that affect the
+most contacts first. A surname that another run is already researching is skipped until
+its shared result is ready. Provider calls in flight across all runs and workspaces are
+capped by `SCREENING_GLOBAL_CONCURRENCY` (default 3, allowed 1–10). Rate limits, timeouts,
+network errors and provider 5xx responses are retried once after the provider's
+`Retry-After` delay or a short backoff; a rate limit pauses new calls for every run until it
+passes. Failed surnames stay in Review. Each run reports per-surname timings and counts of
+dictionary matches, cache hits, researched, failed and retrying surnames. This cap
+applies to automated screening; manual Luna lookups are separate.
+
 Pause, resume and cancel are available. In-flight calls may finish after pause/cancel.
 If a run stalls for five minutes, the admin can restart it from saved progress. Network
 failures cannot guarantee exactly-once provider billing; each new dispatch consumes a

@@ -12,6 +12,7 @@ type Context = { params: { slug: string; id: string } }
 const decisions = ["keep", "review", "low_priority"]
 const itemSelect = `SELECT i.id,i.package_id,i.package_name,i.source_row,i.contact,i.override_decision,
   i.surname,t.status,t.reason,t.origins,t.evidence_kind,
+  t.resolution,t.attempts,t.not_before,t.last_outcome,t.last_duration_ms,t.contact_count surname_contact_count,
   COALESCE(i.override_decision,t.decision) decision
   FROM screening_items i JOIN screening_tasks t ON t.run_id=i.run_id AND t.surname=i.surname`
 

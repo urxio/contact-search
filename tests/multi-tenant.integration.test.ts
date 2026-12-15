@@ -125,6 +125,7 @@ describeWithDatabase("multi-congregation database isolation", () => {
       { version: 23, name: "current segment owner names" },
       { version: 24, name: "potentially French export batches" },
       { version: 25, name: "admin automated surname screening" },
+      { version: 26, name: "screening throughput, backoff and timing" },
     ])
   })
 

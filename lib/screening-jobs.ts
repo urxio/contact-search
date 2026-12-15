@@ -4,6 +4,7 @@ import { getDictionarySet } from "@/lib/dictionary"
 import { normalizeSurname, validSurname } from "@/lib/surname-countries"
 import { researchSurnameOrigins } from "@/lib/surname-research"
 import { SCREENING_VERSION, screenSurname } from "@/lib/screening-policy"
+import { classifyResearchFailure, SCREENING_MAX_ATTEMPTS, screeningGlobalConcurrency } from "@/lib/screening-failures"
 import { eligibleScreeningPackageIds, SCREENING_PACKAGE_ELIGIBILITY, SCREENING_PACKAGE_JOINS, SCREENING_UNAVAILABLE_MESSAGE } from "@/lib/screening-packages"
 
 export const SCREENING_MAX_CONTACTS = 25_000
@@ -34,14 +35,17 @@ export async function createScreeningRun(input: {
     const total = packages.rows.reduce((n, row) => n + row.contacts.length, 0)
     if (!total || total > SCREENING_MAX_CONTACTS) throw new ScreeningError(400, `Choose packages containing between 1 and ${SCREENING_MAX_CONTACTS.toLocaleString()} contacts in total.`)
     const dictionary = await getDictionarySet(client)
-    const tasks = new Map<string, { surname: string; status: string; decision: string; reason: string; origins: unknown[]; evidence_kind: string | null }>()
+    const tasks = new Map<string, { surname: string; status: string; decision: string; reason: string; origins: unknown[];
+      evidence_kind: string | null; contact_count: number; resolution: string | null }>()
     const items: object[] = []
     for (const row of packages.rows) {
       for (const [index, contact] of row.contacts.entries()) {
         const surname = normalizeSurname(String(contact.lastName ?? ""))
         const result = screenSurname({ surname, dictionary, targets: input.targets })
         const pending = input.useLuna && validSurname(surname) && result.decision !== "keep"
-        tasks.set(surname, { surname, status: pending ? "pending" : "done", ...result, origins: [], evidence_kind: null })
+        const count = (tasks.get(surname)?.contact_count ?? 0) + 1
+        tasks.set(surname, { surname, status: pending ? "pending" : "done", ...result, origins: [], evidence_kind: null, contact_count: count,
+          resolution: result.decision === "keep" ? "dictionary" : pending ? null : "not_researched" })
         items.push({ package_id: row.id, package_name: row.name, source_row: index + 1, surname, contact })
       }
     }
@@ -62,7 +66,7 @@ export async function createScreeningRun(input: {
       reused.add(cached.surname)
       Object.assign(task, screenSurname({ surname: task.surname, dictionary: new Set(), targets: input.targets,
         evidence: { kind: cached.kind, origins: cached.origins } }),
-        { status: "done", origins: cached.origins, evidence_kind: cached.kind })
+        { status: "done", origins: cached.origins, evidence_kind: cached.kind, resolution: cached.kind === "manual" ? "manual_cache" : "evidence_cache" })
     }
     const id = input.requestId
     const snapshots = packages.rows.map(row => ({ id: Number(row.id), name: row.name,
@@ -78,9 +82,9 @@ export async function createScreeningRun(input: {
         SCREENING_VERSION, JSON.stringify(snapshots), input.useLuna, input.lookupLimit],
     )
     await client.query(
-      `INSERT INTO screening_tasks(run_id,surname,status,decision,reason,origins,evidence_kind)
-       SELECT $1,surname,status,decision,reason,origins,evidence_kind FROM jsonb_to_recordset($2::jsonb)
-       AS task(surname TEXT,status TEXT,decision TEXT,reason TEXT,origins JSONB,evidence_kind TEXT)`, [id, JSON.stringify([...tasks.values()])],
+      `INSERT INTO screening_tasks(run_id,surname,status,decision,reason,origins,evidence_kind,contact_count,resolution)
+       SELECT $1,surname,status,decision,reason,origins,evidence_kind,contact_count,resolution FROM jsonb_to_recordset($2::jsonb)
+       AS task(surname TEXT,status TEXT,decision TEXT,reason TEXT,origins JSONB,evidence_kind TEXT,contact_count INT,resolution TEXT)`, [id, JSON.stringify([...tasks.values()])],
     )
     await client.query(
       `INSERT INTO screening_items(run_id,congregation_id,package_id,package_name,source_row,surname,contact)
@@ -100,18 +104,53 @@ export async function createScreeningRun(input: {
 export async function listScreeningRuns(congregationId: number, id?: string) {
   const result = await pool.query(
     `SELECT r.*, (r.status IN ('queued','running') AND r.updated_at<NOW()-INTERVAL '5 minutes') stalled,
-       (SELECT count(*)::int FROM screening_tasks t WHERE t.run_id=r.id) surname_count,
-       (SELECT count(*)::int FROM screening_tasks t WHERE t.run_id=r.id AND t.status='done') surnames_done,
-       (SELECT count(*)::int FROM screening_items i WHERE i.run_id=r.id) contact_count
-     FROM screening_runs r WHERE congregation_id=$1 ${id ? "AND id=$2" : ""}
-     ORDER BY created_at DESC LIMIT 30`, id ? [congregationId, id] : [congregationId],
+       m.surname_count, m.surnames_done,
+       (SELECT count(*)::int FROM screening_items i WHERE i.run_id=r.id) contact_count,
+       json_build_object(
+         'contactsDone', m.contacts_done, 'dictionaryMatches', m.dictionary_matches, 'cacheHits', m.cache_hits,
+         'researched', m.researched, 'failed', m.failed, 'notResearched', m.not_researched,
+         'pending', m.pending, 'inFlight', m.in_flight, 'waitingRetry', m.waiting_retry, 'nextRetryAt', m.next_retry_at,
+         'avgLookupMs', m.avg_lookup_ms, 'maxLookupMs', m.max_lookup_ms, 'researchTimeMs', m.research_time_ms,
+         'providerCooldownUntil', (SELECT cooldown_until FROM screening_provider_state WHERE id=1 AND cooldown_until>NOW())
+       ) metrics
+     FROM screening_runs r CROSS JOIN LATERAL (
+       SELECT count(*)::int surname_count, count(*) FILTER (WHERE t.status='done')::int surnames_done,
+         COALESCE(sum(t.contact_count) FILTER (WHERE t.status='done'),0)::int contacts_done,
+         count(*) FILTER (WHERE t.resolution='dictionary')::int dictionary_matches,
+         count(*) FILTER (WHERE t.resolution IN ('manual_cache','evidence_cache'))::int cache_hits,
+         count(*) FILTER (WHERE t.resolution='luna')::int researched,
+         count(*) FILTER (WHERE t.resolution='failed')::int failed,
+         count(*) FILTER (WHERE t.resolution='not_researched')::int not_researched,
+         count(*) FILTER (WHERE t.status='pending')::int pending,
+         count(*) FILTER (WHERE t.status='working' AND t.lease_until>NOW())::int in_flight,
+         count(*) FILTER (WHERE t.status='pending' AND t.not_before>NOW())::int waiting_retry,
+         min(t.not_before) FILTER (WHERE t.status='pending' AND t.not_before>NOW()) next_retry_at,
+         round(avg(t.last_duration_ms) FILTER (WHERE t.resolution='luna'))::int avg_lookup_ms,
+         max(t.last_duration_ms) FILTER (WHERE t.resolution='luna') max_lookup_ms,
+         COALESCE(sum(t.total_duration_ms),0)::bigint research_time_ms
+       FROM screening_tasks t WHERE t.run_id=r.id) m
+     WHERE r.congregation_id=$1 ${id ? "AND r.id=$2" : ""}
+     ORDER BY r.created_at DESC LIMIT 30`, id ? [congregationId, id] : [congregationId],
   )
-  return result.rows
+  return result.rows.map(row => ({ ...row, metrics: { ...row.metrics, researchTimeMs: Number(row.metrics.researchTimeMs) } }))
 }
 
-// A durable Workflow step processes one surname. All state and leases live in Postgres,
-// so a duplicate delivery or another run cannot race an active research request.
+export type ScreeningStep = { action: "next" } | { action: "stop" } | { action: "wait"; waitMs: number } | { action: "idle"; waitMs: number }
+const DEFAULT_WAIT_MS = 10_000
+const CAPACITY_WAIT_MS = 5_000
+const clampWait = (ms: number) => Math.min(300_000, Math.max(2_000, Math.ceil(ms)))
+
+// Kept for callers that only need the action; "idle" means nothing is claimable now.
 export async function processScreeningItem(runId: string, generation: number): Promise<"next" | "wait" | "stop"> {
+  const step = await processScreeningStep(runId, generation)
+  return step.action === "idle" ? "wait" : step.action
+}
+
+// A durable Workflow step claims one surname. Several lanes may run it at once: the run
+// row lock serializes claims, and an advisory lock serializes the shared provider cap.
+// All state and leases live in Postgres, so a duplicate delivery or another run cannot
+// race an active research request.
+export async function processScreeningStep(runId: string, generation: number): Promise<ScreeningStep> {
   const client = await pool.connect()
   let task: any
   let run: any
@@ -126,49 +165,78 @@ export async function processScreeningItem(runId: string, generation: number): P
        JOIN congregations c ON c.id=r.congregation_id WHERE r.id=$1 FOR UPDATE OF r`, [runId],
     )
     run = current.rows[0]
-    if (!run || run.generation !== generation || !["queued", "running"].includes(run.status)) { await client.query("COMMIT"); return "stop" }
+    if (!run || run.generation !== generation || !["queued", "running"].includes(run.status)) { await client.query("COMMIT"); return { action: "stop" } }
     if (!run.authorized) {
       await client.query(`UPDATE screening_runs SET status='paused',last_error='The initiating administrator no longer has access.',updated_at=NOW() WHERE id=$1`, [runId])
-      await client.query("COMMIT"); return "stop"
+      await client.query("COMMIT"); return { action: "stop" }
     }
     const packageIds = run.package_snapshots.map((pkg: { id: number }) => pkg.id)
     const eligible = await eligibleScreeningPackageIds(client, run.congregation_id, run.execution_user_id, packageIds, true)
     if (eligible.length !== packageIds.length) {
       await client.query(`UPDATE screening_runs SET status='paused',last_error=$2,updated_at=NOW() WHERE id=$1`, [runId, SCREENING_UNAVAILABLE_MESSAGE])
-      await client.query("COMMIT"); return "stop"
+      await client.query("COMMIT"); return { action: "stop" }
     }
     await client.query(`UPDATE screening_runs SET status='running',updated_at=NOW() WHERE id=$1`, [runId])
+    // Surnames affecting the most contacts go first. Surnames whose shared evidence is
+    // being researched by another run are skipped, not waited on, so unrelated work continues.
     const next = await client.query(
-      `SELECT * FROM screening_tasks WHERE run_id=$1 AND (status='pending' OR (status='working' AND lease_until<NOW()))
-       ORDER BY surname LIMIT 1 FOR UPDATE SKIP LOCKED`, [runId],
+      `SELECT t.* FROM screening_tasks t
+       WHERE t.run_id=$1 AND (t.status='pending' OR (t.status='working' AND t.lease_until<NOW()))
+         AND (t.not_before IS NULL OR t.not_before<=NOW())
+         AND NOT EXISTS (SELECT 1 FROM screening_surname_evidence e
+           WHERE e.surname=t.surname AND e.version=$2 AND e.lease_until>NOW())
+       ORDER BY t.contact_count DESC, t.surname LIMIT 1 FOR UPDATE OF t SKIP LOCKED`, [runId, SCREENING_VERSION],
     )
     task = next.rows[0]
     if (!task) {
-      const outstanding = await client.query(`SELECT 1 FROM screening_tasks WHERE run_id=$1 AND status<>'done' LIMIT 1`, [runId])
-      if (!outstanding.rows.length) await client.query(`UPDATE screening_runs SET status='completed',updated_at=NOW(),last_error=NULL WHERE id=$1`, [runId])
-      await client.query("COMMIT"); return outstanding.rows.length ? "wait" : "stop"
+      const remaining = (await client.query(
+        `SELECT count(*) FILTER (WHERE status<>'done')::int outstanding,
+           count(*) FILTER (WHERE status='pending')::int pending,
+           count(*) FILTER (WHERE status='pending' AND (not_before IS NULL OR not_before<=NOW()))::int blocked,
+           EXTRACT(EPOCH FROM min(not_before) FILTER (WHERE status='pending' AND not_before>NOW())-NOW())*1000 backoff_ms
+         FROM screening_tasks WHERE run_id=$1`, [runId])).rows[0]
+      if (!remaining.outstanding) {
+        await client.query(`UPDATE screening_runs SET status='completed',updated_at=NOW(),last_error=NULL WHERE id=$1`, [runId])
+        await client.query("COMMIT"); return { action: "stop" }
+      }
+      await client.query("COMMIT")
+      // Only in-flight surnames remain: extra lanes may finish while one lane keeps watch.
+      if (!remaining.pending) return { action: "idle", waitMs: DEFAULT_WAIT_MS }
+      const backoff = remaining.backoff_ms === null ? Infinity : Number(remaining.backoff_ms)
+      return { action: "wait", waitMs: clampWait(remaining.blocked ? Math.min(DEFAULT_WAIT_MS, backoff) : backoff) }
     }
     const manual = await client.query(`SELECT origins FROM platform_surname_origin_cache WHERE surname=$1 AND reviewed_at IS NOT NULL`, [task.surname])
     const cached = await client.query(`SELECT origins FROM screening_surname_evidence WHERE surname=$1 AND version=$2 AND origins IS NOT NULL AND updated_at>NOW()-INTERVAL '180 days'`, [task.surname, SCREENING_VERSION])
     const evidence = manual.rows[0] ?? cached.rows[0]
     if (evidence) {
+      const kind = manual.rows[0] ? "manual" : "origin"
       const verdict = screenSurname({ surname: task.surname, dictionary: new Set(), targets: run.target_countries,
-        evidence: { kind: manual.rows[0] ? "manual" : "origin", origins: evidence.origins } })
-      await client.query(`UPDATE screening_tasks SET status='done',decision=$3,reason=$4,origins=$5::jsonb,evidence_kind=$6,lease_until=NULL WHERE run_id=$1 AND surname=$2`,
-        [runId, task.surname, verdict.decision, verdict.reason, JSON.stringify(evidence.origins), manual.rows[0] ? "manual" : "origin"])
-      await client.query("COMMIT"); return "next"
+        evidence: { kind, origins: evidence.origins } })
+      await client.query(`UPDATE screening_tasks SET status='done',decision=$3,reason=$4,origins=$5::jsonb,evidence_kind=$6,lease_until=NULL,
+          not_before=NULL,resolution=$7 WHERE run_id=$1 AND surname=$2`,
+        [runId, task.surname, verdict.decision, verdict.reason, JSON.stringify(evidence.origins), kind, kind === "manual" ? "manual_cache" : "evidence_cache"])
+      await client.query("COMMIT"); return { action: "next" }
     }
     // An expired lease may represent an uncertain provider response. Count each new
     // dispatch; do not claim that billing can be exactly-once across a network failure.
-    if (task.attempts >= 2) {
-      await client.query(`UPDATE screening_tasks SET status='done',decision='review',reason='Research did not finish after two attempts. Review manually.',lease_until=NULL WHERE run_id=$1 AND surname=$2`, [runId, task.surname])
-      await client.query("COMMIT"); return "next"
+    if (task.attempts >= SCREENING_MAX_ATTEMPTS) {
+      await client.query(`UPDATE screening_tasks SET status='done',decision='review',reason='Research did not finish after two attempts. Review manually.',
+        lease_until=NULL,not_before=NULL,resolution='failed' WHERE run_id=$1 AND surname=$2`, [runId, task.surname])
+      await client.query("COMMIT"); return { action: "next" }
     }
     if (!process.env.OPENROUTER_API_KEY || run.lookup_count >= run.lookup_limit) {
       await client.query(`UPDATE screening_runs SET status='paused',last_error=$2,updated_at=NOW() WHERE id=$1`,
         [runId, !process.env.OPENROUTER_API_KEY ? "Luna research is not configured." : "Lookup limit reached. Increase the limit and resume, or use the results already available."])
-      await client.query("COMMIT"); return "stop"
+      await client.query("COMMIT"); return { action: "stop" }
     }
+    // Shared provider gate across every run and workspace. Taken last, after all row
+    // locks this transaction needs except the evidence row, so lock order is consistent.
+    await client.query(`SELECT pg_advisory_xact_lock(hashtext('screening-provider-calls'))`)
+    const gate = (await client.query(
+      `SELECT EXTRACT(EPOCH FROM (SELECT cooldown_until FROM screening_provider_state WHERE id=1)-NOW())*1000 cooldown_ms,
+         (SELECT count(*)::int FROM screening_surname_evidence WHERE lease_until>NOW()) in_flight`)).rows[0]
+    if (gate.cooldown_ms !== null && Number(gate.cooldown_ms) > 0) { await client.query("COMMIT"); return { action: "wait", waitMs: clampWait(Number(gate.cooldown_ms)) } }
+    if (gate.in_flight >= screeningGlobalConcurrency()) { await client.query("COMMIT"); return { action: "wait", waitMs: CAPACITY_WAIT_MS } }
     const claimed = await client.query(
       `INSERT INTO screening_surname_evidence(surname,version,lease_token,lease_until) VALUES($1,$2,$3,NOW()+INTERVAL '3 minutes')
        ON CONFLICT(surname,version) DO UPDATE SET lease_token=EXCLUDED.lease_token,lease_until=EXCLUDED.lease_until
@@ -176,26 +244,44 @@ export async function processScreeningItem(runId: string, generation: number): P
          AND (screening_surname_evidence.origins IS NULL OR screening_surname_evidence.updated_at<=NOW()-INTERVAL '180 days')
        RETURNING surname`, [task.surname, SCREENING_VERSION, lease],
     )
-    if (!claimed.rows.length) { await client.query("COMMIT"); return "wait" }
-    await client.query(`UPDATE screening_tasks SET status='working',lease_token=$3,lease_until=NOW()+INTERVAL '3 minutes',attempts=attempts+1 WHERE run_id=$1 AND surname=$2`, [runId, task.surname, lease])
+    if (!claimed.rows.length) { await client.query("COMMIT"); return { action: "next" } }
+    await client.query(`UPDATE screening_tasks SET status='working',lease_token=$3,lease_until=NOW()+INTERVAL '3 minutes',attempts=attempts+1,not_before=NULL
+      WHERE run_id=$1 AND surname=$2`, [runId, task.surname, lease])
     await client.query(`UPDATE screening_runs SET lookup_count=lookup_count+1 WHERE id=$1`, [runId])
     await client.query("COMMIT")
   } catch (error) { await client.query("ROLLBACK"); throw error }
   finally { client.release() }
 
+  const started = Date.now()
+  let origins: Awaited<ReturnType<typeof researchSurnameOrigins>>
   try {
-    const origins = await researchSurnameOrigins(task.surname, process.env.OPENROUTER_API_KEY!, 8)
-    await pool.query(`UPDATE screening_surname_evidence SET origins=$4::jsonb,updated_at=NOW(),lease_until=NULL WHERE surname=$1 AND version=$2 AND lease_token=$3`,
-      [task.surname, SCREENING_VERSION, lease, JSON.stringify(origins)])
-    const verdict = screenSurname({ surname: task.surname, dictionary: new Set(), targets: run.target_countries, evidence: { kind: "origin", origins } })
-    await pool.query(`UPDATE screening_tasks SET status='done',decision=$4,reason=$5,origins=$6::jsonb,evidence_kind='origin',lease_until=NULL WHERE run_id=$1 AND surname=$2 AND lease_token=$3`,
-      [runId, task.surname, lease, verdict.decision, verdict.reason, JSON.stringify(origins)])
-  } catch {
-    // Keep private contact data, provider response bodies and keys out of error output.
+    origins = await researchSurnameOrigins(task.surname, process.env.OPENROUTER_API_KEY!, 8)
+  } catch (error) {
+    // Keep private contact data, provider response bodies and keys out of stored outcomes.
+    const elapsed = Date.now() - started
+    const failure = classifyResearchFailure(error)
     await pool.query(`UPDATE screening_surname_evidence SET lease_until=NULL WHERE surname=$1 AND version=$2 AND lease_token=$3`, [task.surname, SCREENING_VERSION, lease])
-    await pool.query(`UPDATE screening_tasks SET status=CASE WHEN attempts<2 THEN 'pending' ELSE 'done' END,
-      decision='review',reason='Luna research was unavailable. This surname remains for review.',lease_until=NULL
-      WHERE run_id=$1 AND surname=$2 AND lease_token=$3`, [runId, task.surname, lease])
+    if (failure.outcome === "rate_limited") {
+      await pool.query(`UPDATE screening_provider_state SET last_rate_limited_at=NOW(),
+        cooldown_until=GREATEST(COALESCE(cooldown_until,NOW()),NOW()+make_interval(secs=>$1::double precision)) WHERE id=1`, [failure.delaySeconds])
+    }
+    await pool.query(`UPDATE screening_tasks SET
+        status=CASE WHEN attempts<$4 THEN 'pending' ELSE 'done' END,
+        resolution=CASE WHEN attempts<$4 THEN resolution ELSE 'failed' END,
+        not_before=CASE WHEN attempts<$4 AND $5::double precision>0 THEN NOW()+make_interval(secs=>$5::double precision) ELSE NULL END,
+        decision='review',reason='Luna research was unavailable. This surname remains for review.',lease_until=NULL,
+        last_outcome=$6,last_http_status=$7::int,last_duration_ms=$8::int,total_duration_ms=total_duration_ms+$8::int
+      WHERE run_id=$1 AND surname=$2 AND lease_token=$3`,
+      [runId, task.surname, lease, SCREENING_MAX_ATTEMPTS, failure.transient ? failure.delaySeconds : 0, failure.outcome, failure.httpStatus, elapsed])
+    return { action: "next" }
   }
-  return "next"
+  const elapsed = Date.now() - started
+  await pool.query(`UPDATE screening_surname_evidence SET origins=$4::jsonb,updated_at=NOW(),lease_until=NULL WHERE surname=$1 AND version=$2 AND lease_token=$3`,
+    [task.surname, SCREENING_VERSION, lease, JSON.stringify(origins)])
+  const verdict = screenSurname({ surname: task.surname, dictionary: new Set(), targets: run.target_countries, evidence: { kind: "origin", origins } })
+  await pool.query(`UPDATE screening_tasks SET status='done',decision=$4,reason=$5,origins=$6::jsonb,evidence_kind='origin',lease_until=NULL,
+      resolution='luna',last_outcome=$7,last_http_status=NULL,last_duration_ms=$8::int,total_duration_ms=total_duration_ms+$8::int,researched_at=NOW()
+    WHERE run_id=$1 AND surname=$2 AND lease_token=$3`,
+    [runId, task.surname, lease, verdict.decision, verdict.reason, JSON.stringify(origins), origins.length ? "found" : "no_origin", elapsed])
+  return { action: "next" }
 }
