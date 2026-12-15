@@ -25,3 +25,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Generated Workflow routes and local execution state
+/app/.well-known/workflow/
+/.workflow-data/
+/.swc

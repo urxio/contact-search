@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { BarChart3, Inbox, MapPinned, Settings } from "lucide-react"
+import { BarChart3, Inbox, MapPinned, Settings, Sparkles } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 
@@ -14,6 +14,7 @@ export function AdminSubnav({ slug }: { slug: string }) {
     { href: `${base}/stats`, label: "Statistics", icon: BarChart3 },
     { href: base, label: "Submissions", icon: Inbox },
     { href: `${base}/zip-codes`, label: "ZIP codes", icon: MapPinned },
+    { href: `${base}/screening`, label: "Automated screening", icon: Sparkles },
     { href: `${base}/settings`, label: "Congregation settings", icon: Settings },
   ]
   const sections = tabs.map((tab) => tab.href).filter((href) => href !== base)
@@ -52,7 +53,7 @@ export function AdminSubnav({ slug }: { slug: string }) {
         onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setKeyboardFocus(false) }}
         className={cn(
           "gap-1 rounded-xl border bg-muted/60 p-1",
-          compact ? "inline-flex max-w-full" : "grid grid-cols-2 sm:grid-cols-4",
+          compact ? "inline-flex max-w-full overflow-x-auto" : "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5",
         )}
       >
         {tabs.map(({ href, label, icon: Icon }) => {

@@ -57,7 +57,7 @@ function parseJsonAnswer(text: string): unknown {
   throw new Error("Invalid origin research answer")
 }
 
-export function parseOriginResponse(response: WebOutput): SurnameOrigin[] {
+export function parseOriginResponse(response: WebOutput, limit = 2): SurnameOrigin[] {
   if (response.status !== "completed" || !Array.isArray(response.output)) throw new Error("Incomplete origin research")
   const searchCalls = response.output.filter((item) => item.type === "web_search_call" || item.type === "openrouter:web_search")
   if (!searchCalls.length && !(Number(response.usage?.server_tool_use?.web_search_requests) > 0)) {
@@ -108,7 +108,7 @@ export function parseOriginResponse(response: WebOutput): SurnameOrigin[] {
     if (!sources.length) continue
     seen.add(country.toLocaleLowerCase("en"))
     origins.push({ country, explanation, sources })
-    if (origins.length === 2) break
+    if (origins.length === Math.max(1, Math.min(limit, 8))) break
   }
   return origins
 }

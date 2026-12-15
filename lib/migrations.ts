@@ -341,6 +341,48 @@ const migrations: Migration[] = [{
     )`)
     await client.query(`CREATE INDEX french_contact_export_items_export_idx ON french_contact_export_items(export_id)`)
   }
+
+},{
+  version:25,name:"admin automated surname screening",async run(client){
+    await client.query(`CREATE TABLE screening_runs (
+      id UUID PRIMARY KEY, congregation_id BIGINT NOT NULL REFERENCES congregations(id) ON DELETE CASCADE,
+      created_by_user_id BIGINT NOT NULL REFERENCES users(id),
+      execution_user_id BIGINT NOT NULL REFERENCES users(id),
+      status TEXT NOT NULL CHECK(status IN ('queued','running','paused','completed','cancelled')),
+      target_countries TEXT[] NOT NULL, dictionary_version TEXT NOT NULL, policy_version INT NOT NULL,
+      package_snapshots JSONB NOT NULL, use_luna BOOLEAN NOT NULL,
+      lookup_limit INT NOT NULL CHECK(lookup_limit BETWEEN 0 AND 1000),
+      lookup_count INT NOT NULL DEFAULT 0 CHECK(lookup_count>=0),
+      generation INT NOT NULL DEFAULT 1, workflow_id TEXT, last_error TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE(id,congregation_id)
+    )`)
+    await client.query(`CREATE INDEX screening_runs_tenant_idx ON screening_runs(congregation_id,created_at DESC)`)
+    await client.query(`CREATE TABLE screening_tasks (
+      run_id UUID NOT NULL REFERENCES screening_runs(id) ON DELETE CASCADE,
+      surname TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','working','done')),
+      decision TEXT NOT NULL DEFAULT 'review' CHECK(decision IN ('keep','review','low_priority')),
+      reason TEXT NOT NULL DEFAULT '', origins JSONB NOT NULL DEFAULT '[]', evidence_kind TEXT,
+      lease_token UUID, lease_until TIMESTAMPTZ, attempts INT NOT NULL DEFAULT 0,
+      PRIMARY KEY(run_id,surname)
+    )`)
+    await client.query(`CREATE TABLE screening_items (
+      id BIGSERIAL PRIMARY KEY, run_id UUID NOT NULL, congregation_id BIGINT NOT NULL,
+      package_id BIGINT NOT NULL, package_name TEXT NOT NULL, source_row INT NOT NULL,
+      surname TEXT NOT NULL, contact JSONB NOT NULL,
+      override_decision TEXT CHECK(override_decision IN ('keep','review','low_priority')),
+      reviewed_by_user_id BIGINT REFERENCES users(id), reviewed_at TIMESTAMPTZ,
+      UNIQUE(run_id,package_id,source_row),
+      FOREIGN KEY(run_id,congregation_id) REFERENCES screening_runs(id,congregation_id) ON DELETE CASCADE,
+      FOREIGN KEY(run_id,surname) REFERENCES screening_tasks(run_id,surname) ON DELETE CASCADE
+    )`)
+    await client.query(`CREATE INDEX screening_items_run_idx ON screening_items(congregation_id,run_id,id)`)
+    await client.query(`CREATE TABLE screening_surname_evidence (
+      surname TEXT NOT NULL, version INT NOT NULL, origins JSONB,
+      lease_token UUID, lease_until TIMESTAMPTZ,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY(surname,version)
+    )`)
+  }
 }]
 
 const LATEST_MIGRATION_VERSION = migrations[migrations.length - 1].version

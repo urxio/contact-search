@@ -1,0 +1,215 @@
+import { randomUUID } from "node:crypto"
+import { PGlite } from "@electric-sql/pglite"
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { NextRequest } from "next/server"
+
+const state = vi.hoisted(() => ({ db: null as any, tenant: 1, admin: true, research: vi.fn(), dispatch: vi.fn() }))
+vi.mock("@/lib/db-pool", () => ({ pool: {
+  query: (sql: string, args?: unknown[]) => state.db.query(sql, args),
+  connect: async () => ({ query: (sql: string, args?: unknown[]) => state.db.query(sql, args), release() {} }),
+} }))
+vi.mock("@/lib/auth", async (original) => {
+  const auth = await original<typeof import("@/lib/auth")>()
+  return { ...auth, requireCongregationAdmin: async () => {
+    if (!state.admin) throw new auth.AuthError(404, "Workspace not found")
+    return { user: { id: 1, isPlatformAdmin: false }, congregation: { id: state.tenant }, membership: { role: "admin" } }
+  } }
+})
+vi.mock("@/lib/surname-research", () => ({ researchSurnameOrigins: state.research }))
+vi.mock("@/lib/screening-dispatch", () => ({ dispatchScreeningRun: state.dispatch }))
+
+const query = (sql: string, args?: unknown[]) => state.db.query(sql, args)
+const context = (id: string) => ({ params: { slug: "central-french-alexandria", id } })
+const contact = (surname: string) => ({ firstName: "Example", lastName: surname, address: "1 Test Street", city: "Example", zipcode: "12345", phone: "555" })
+const origin = (country = "France") => ({ country, explanation: "Test fixture, not a real surname claim", sources: [{ title: "Example source", url: "https://example.test/source" }] })
+async function create(contacts = [contact("Testunmappedalpha"), contact("Testunmappedalpha"), contact("Dupont")], options: Record<string, unknown> = {}) {
+  const { createScreeningRun } = await import("@/lib/screening-jobs")
+  await query(`UPDATE contact_packages SET contacts=$1,contact_count=$2 WHERE id=1`, [JSON.stringify(contacts), contacts.length])
+  return createScreeningRun({ congregationId: 1, userId: 1, packageIds: [1], targets: ["France", "Haiti"], useLuna: true, lookupLimit: 10, requestId: randomUUID(), ...options })
+}
+async function work(id: string, generation = 1) {
+  const { processScreeningItem } = await import("@/lib/screening-jobs")
+  for (let i = 0; i < 20; i++) {
+    const next = await processScreeningItem(id, generation)
+    if (next !== "next") return next
+  }
+  throw new Error("Test worker did not finish")
+}
+const request = (url: string, method = "GET", body?: object) => new NextRequest(url, {
+  method, headers: { origin: "https://search.example", host: "search.example", "Content-Type": "application/json" },
+  ...(body ? { body: JSON.stringify(body) } : {}),
+})
+
+beforeAll(async () => {
+  state.db = new PGlite()
+  const { runMigrations } = await import("@/lib/migrations")
+  await runMigrations()
+  await query(`INSERT INTO users(id,email,display_name,password_hash) VALUES(1,'screening@example.test','Test Admin','test')`)
+  await query(`INSERT INTO congregations(name,slug) VALUES('Other','screening-other')`)
+  await query(`INSERT INTO congregation_memberships(user_id,congregation_id,role) VALUES(1,1,'admin')`)
+  for (const tenant of [1, 2]) {
+    const zip = await query(`INSERT INTO zt_zipcodes(congregation_id,zipcode,city,total_pages) VALUES($1,'12345','Example',20) RETURNING id`, [tenant])
+    const segment = await query(`INSERT INTO zt_segments(congregation_id,zipcode_id,page_start,page_end) VALUES($1,$2,1,5) RETURNING id`, [tenant,zip.rows[0].id])
+    await query(`INSERT INTO contact_packages(id,congregation_id,segment_id,uploaded_by_user_id,name,visibility,contacts,contact_count)
+      VALUES($1,$2,$3,1,'Test package','private',$4,1)`, [tenant,tenant,segment.rows[0].id,JSON.stringify([contact("Testunmappedalpha")])])
+  }
+})
+afterAll(async () => { await state.db?.close(); delete process.env.OPENROUTER_API_KEY })
+beforeEach(async () => {
+  state.tenant = 1; state.admin = true
+  process.env.MULTI_TENANT_ENABLED = "true"; process.env.OPENROUTER_API_KEY = "test-only"
+  state.research.mockReset().mockResolvedValue([origin()]); state.dispatch.mockReset().mockResolvedValue(undefined)
+  await query("DELETE FROM screening_runs")
+  await query("DELETE FROM screening_surname_evidence")
+  await query("DELETE FROM platform_surname_origin_cache")
+  await query("UPDATE congregation_memberships SET status='active',role='admin' WHERE user_id=1")
+})
+
+describe("admin screening with PostgreSQL", () => {
+  it("freezes source rows, deduplicates surnames, and keeps dictionary hits without AI", async () => {
+    const run = await create()
+    expect((await query("SELECT count(*)::int count FROM screening_tasks WHERE run_id=$1", [run.id])).rows[0].count).toBe(2)
+    expect((await query("SELECT decision,status FROM screening_tasks WHERE run_id=$1 AND surname='dupont'", [run.id])).rows[0]).toEqual({ decision: "keep", status: "done" })
+    await query(`UPDATE contact_packages SET contacts=$1 WHERE id=1`, [JSON.stringify([contact("Changed later")])])
+    await work(run.id)
+    expect(state.research).toHaveBeenCalledTimes(1)
+    expect(state.research).toHaveBeenCalledWith("testunmappedalpha", "test-only", 8)
+    const items = await query("SELECT contact FROM screening_items WHERE run_id=$1 ORDER BY source_row", [run.id])
+    expect(items.rows[0].contact).toEqual(contact("Testunmappedalpha"))
+    expect((await query("SELECT status,lookup_count FROM screening_runs WHERE id=$1", [run.id])).rows[0]).toEqual({ status: "completed", lookup_count: 1 })
+  })
+  it("runs dictionary-only without a key and leaves misses in review", async () => {
+    delete process.env.OPENROUTER_API_KEY
+    const run = await create(undefined, { useLuna: false, lookupLimit: 0 })
+    expect(run.status).toBe("completed")
+    expect((await query("SELECT decision FROM screening_tasks WHERE run_id=$1 AND surname='testunmappedalpha'", [run.id])).rows[0].decision).toBe("review")
+    expect(state.research).not.toHaveBeenCalled()
+  })
+  it("reuses free evidence even when new paid lookups are disabled", async () => {
+    await work((await create()).id)
+    delete process.env.OPENROUTER_API_KEY
+    const run = await create(undefined, { useLuna: false, lookupLimit: 0 })
+    expect(run.status).toBe("completed")
+    expect((await query("SELECT decision FROM screening_tasks WHERE run_id=$1 AND surname='testunmappedalpha'", [run.id])).rows[0].decision).toBe("keep")
+    expect(state.research).toHaveBeenCalledTimes(1)
+  })
+  it("replays the same create request without duplicating a run", async () => {
+    const requestId = randomUUID()
+    const first = await create(undefined, { requestId })
+    const second = await create(undefined, { requestId })
+    expect(first.id).toBe(second.id)
+    expect(second.existing).toBe(true)
+    expect((await query("SELECT count(*)::int count FROM screening_runs")).rows[0].count).toBe(1)
+  })
+  it("rejects packages belonging to another congregation", async () => {
+    await expect(create(undefined, { packageIds: [2] })).rejects.toMatchObject({ status: 404 })
+    expect((await query("SELECT count(*)::int count FROM screening_runs")).rows[0].count).toBe(0)
+  })
+  it("pauses before exceeding the lookup limit and resumes the remaining surnames", async () => {
+    const run = await create([contact("Testunmappedalpha"),contact("Testunmappedbeta")], { lookupLimit: 1 })
+    await work(run.id)
+    expect(state.research).toHaveBeenCalledTimes(1)
+    expect((await query("SELECT status FROM screening_runs WHERE id=$1", [run.id])).rows[0].status).toBe("paused")
+    const { PATCH } = await import("@/app/api/c/[slug]/admin/screening/[id]/route")
+    expect((await PATCH(request(`https://search.example/api/run`, "PATCH", { action: "resume", lookupLimit: 2 }), context(run.id))).status).toBe(200)
+    expect(await work(run.id, 1)).toBe("stop")
+    await work(run.id, 2)
+    expect(state.research).toHaveBeenCalledTimes(2)
+  })
+  it("reuses surname-only evidence across runs without another AI call", async () => {
+    await work((await create()).id)
+    await work((await create()).id)
+    expect(state.research).toHaveBeenCalledTimes(1)
+    const cached = (await query("SELECT * FROM screening_surname_evidence")).rows[0]
+    expect(cached).not.toHaveProperty("contact")
+    expect(cached).not.toHaveProperty("congregation_id")
+  })
+  it("preserves manual overrides after research completes", async () => {
+    const run = await create()
+    await query(`UPDATE screening_items SET override_decision='review' WHERE run_id=$1`, [run.id])
+    await work(run.id)
+    expect((await query("SELECT DISTINCT override_decision FROM screening_items WHERE run_id=$1", [run.id])).rows).toEqual([{ override_decision: "review" }])
+  })
+  it("uses a human-reviewed result and ignores legacy untyped cached prevalence", async () => {
+    await query(`INSERT INTO platform_surname_origin_cache(surname,origins,reviewed_at,reviewed_by_user_id) VALUES('testunmappedalpha',$1,NOW(),1)`, [JSON.stringify([origin("Haiti")])])
+    await work((await create()).id)
+    expect(state.research).not.toHaveBeenCalled()
+    await query("UPDATE platform_surname_origin_cache SET reviewed_at=NULL")
+    await work((await create()).id)
+    expect(state.research).toHaveBeenCalledTimes(1)
+  })
+  it("keeps provider failures in review after bounded retries", async () => {
+    state.research.mockRejectedValue(new Error("Example upstream failure"))
+    const run = await create()
+    await work(run.id)
+    expect(state.research).toHaveBeenCalledTimes(2)
+    expect((await query("SELECT decision,status,attempts FROM screening_tasks WHERE run_id=$1 AND surname='testunmappedalpha'", [run.id])).rows[0]).toEqual({ decision: "review", status: "done", attempts: 2 })
+  })
+  it("waits for an existing shared evidence lease rather than duplicating research", async () => {
+    const run = await create()
+    await query(`INSERT INTO screening_surname_evidence(surname,version,lease_token,lease_until) VALUES('testunmappedalpha',1,$1,NOW()+INTERVAL '3 minutes')`, [randomUUID()])
+    expect(await work(run.id)).toBe("wait")
+    expect(state.research).not.toHaveBeenCalled()
+  })
+  it("stops paused, cancelled and obsolete workers and revoked administrators", async () => {
+    const run = await create()
+    await query("UPDATE screening_runs SET status='paused' WHERE id=$1", [run.id]); expect(await work(run.id)).toBe("stop")
+    await query("UPDATE screening_runs SET status='cancelled' WHERE id=$1", [run.id]); expect(await work(run.id)).toBe("stop")
+    await query("UPDATE screening_runs SET status='queued',generation=2 WHERE id=$1", [run.id]); expect(await work(run.id)).toBe("stop")
+    await query("UPDATE congregation_memberships SET status='inactive' WHERE user_id=1"); expect(await work(run.id, 2)).toBe("stop")
+    expect(state.research).not.toHaveBeenCalled()
+  })
+  it("denies members every screening API, including reads and downloads", async () => {
+    const run = await create()
+    state.admin = false
+    const collection = await import("@/app/api/c/[slug]/admin/screening/route")
+    const detail = await import("@/app/api/c/[slug]/admin/screening/[id]/route")
+    expect((await collection.GET(request("https://search.example/api/runs"), context(run.id))).status).toBe(404)
+    expect((await collection.POST(request("https://search.example/api/runs", "POST", {}), context(run.id))).status).toBe(404)
+    expect((await detail.GET(request("https://search.example/api/run?download=csv"), context(run.id))).status).toBe(404)
+    expect((await detail.PATCH(request("https://search.example/api/run", "PATCH", { action: "cancel" }), context(run.id))).status).toBe(404)
+    expect(state.dispatch).not.toHaveBeenCalled()
+  })
+  it("creates and dispatches only one background run for a retried admin request", async () => {
+    const { POST } = await import("@/app/api/c/[slug]/admin/screening/route")
+    const body = { requestId: randomUUID(), packageIds: [1], targetCountries: ["France"], useLuna: true, lookupLimit: 5 }
+    await query(`UPDATE contact_packages SET contacts=$1,contact_count=1 WHERE id=1`, [JSON.stringify([contact("Testunmappedalpha")])])
+    const first = await POST(request("https://search.example/api/runs", "POST", body), context(body.requestId))
+    expect(first.status).toBe(201)
+    const second = await POST(request("https://search.example/api/runs", "POST", body), context(body.requestId))
+    expect(second.status).toBe(201)
+    expect(state.dispatch).toHaveBeenCalledTimes(1)
+    expect((await query("SELECT count(*)::int count FROM screening_runs")).rows[0].count).toBe(1)
+  })
+  it("rejects cross-origin state changes before creating or controlling a run", async () => {
+    const { POST } = await import("@/app/api/c/[slug]/admin/screening/route")
+    const { PATCH } = await import("@/app/api/c/[slug]/admin/screening/[id]/route")
+    const foreign = () => new NextRequest("https://search.example/api/runs", { method: "POST", headers: { origin: "https://other.example", host: "search.example" }, body: "{}" })
+    expect((await POST(foreign(), context(randomUUID()))).status).toBe(403)
+    expect((await PATCH(foreign(), context(randomUUID()))).status).toBe(403)
+    expect(state.dispatch).not.toHaveBeenCalled()
+  })
+  it("isolates results, controls, exports and manual overrides from other congregations", async () => {
+    const run = await create()
+    state.tenant = 2
+    const { GET, PATCH } = await import("@/app/api/c/[slug]/admin/screening/[id]/route")
+    expect((await GET(request("https://search.example/api/run"), context(run.id))).status).toBe(404)
+    expect((await GET(request("https://search.example/api/run?download=csv"), context(run.id))).status).toBe(404)
+    expect((await PATCH(request("https://search.example/api/run", "PATCH", { action: "cancel" }), context(run.id))).status).toBe(404)
+    expect((await query("SELECT status FROM screening_runs WHERE id=$1", [run.id])).rows[0].status).toBe("queued")
+  })
+  it("exports Keep and Review in original column order, omitting Low priority", async () => {
+    state.research.mockResolvedValue([origin("Germany")])
+    const run = await create()
+    await work(run.id)
+    const { GET, PATCH } = await import("@/app/api/c/[slug]/admin/screening/[id]/route")
+    let response = await GET(request("https://search.example/api/run?download=csv"), context(run.id))
+    const csv = await response.text()
+    expect(csv).toContain('"First Name","Last Name","Address","City","Zipcode","Phone"')
+    expect(csv).toContain("Dupont"); expect(csv).not.toContain("Testunmappedalpha")
+    const item = (await query("SELECT id FROM screening_items WHERE run_id=$1 AND surname='testunmappedalpha' LIMIT 1", [run.id])).rows[0]
+    expect((await PATCH(request("https://search.example/api/run", "PATCH", { action: "review", itemId: Number(item.id), decision: "keep" }), context(run.id))).status).toBe(200)
+    response = await GET(request("https://search.example/api/run?download=csv"), context(run.id))
+    expect(await response.text()).toContain("Testunmappedalpha")
+  })
+})

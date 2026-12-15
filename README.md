@@ -39,7 +39,38 @@ Do not roll back to a pre-tenant release after a second congregation contains da
 
 Legacy pages and APIs remain available only while the feature flag is off. Once enabled, legacy global APIs return `404` to prevent accidental cross-congregation access.
 
-## Surname origin research
+## Admin automated screening
+
+Congregation administrators and platform owners can use **Admin → Automated screening**
+to screen up to 10 active ZIP packages (25,000 contacts per run). Members cannot access
+the page or its create, read, control, review, or download APIs.
+
+The mode snapshots package rows, keeps dictionary surname matches, and optionally uses
+the existing server-side `OPENROUTER_API_KEY` for Luna research of unique unmatched
+surnames. Choose the target countries and a maximum number of new lookups; retries
+count against that cap. A run pauses when its limit is reached. Cached surname-only
+evidence is shared across workspaces; package data and results remain scoped to the
+congregation. Legacy prevalence-only cache results are not treated as origin evidence.
+
+Runs execute as durable Vercel Workflows and persist their state in PostgreSQL. Use
+Node.js 22.13 or later for local development. The Workflow adapter generates its own
+internal routes during build/dev; these files and local workflow state are ignored by
+Git. On Vercel, Workflow supplies its queue automatically. For local execution, use
+`npm run dev`; no production research key is necessary for dictionary-only mode.
+
+Results are **Keep**, **Review**, or **Low priority**, with source links and reversible
+admin decisions. Candidate CSV downloads include Keep and Review in the usual contact
+column order. Screening does not change original packages, active drafts, verification
+flags, submissions, or territory completion. No numerical origin dataset is configured,
+so origin percentages are not fabricated. A country association describes a surname,
+not the contact's nationality or language.
+
+Pause, resume and cancel are available. In-flight calls may finish after pause/cancel.
+If a run stalls for five minutes, the admin can restart it from saved progress. Network
+failures cannot guarantee exactly-once provider billing; each new dispatch consumes a
+lookup allowance. Migrations are additive and run through the existing schema runner.
+
+## Manual surname origin research
 
 In a workspace, the globe button in the contact list or grid opens Forebears for a manual surname lookup. The separate Luna button opens a floating bottom panel aligned with the contacts table. GPT-6 Luna uses web search to suggest up to two likely historical or linguistic countries of origin for the surname, with links to the sources used. If the first search finds no supported origin, Luna works in three steps, and the panel says which one it is on (this dev branch checks Forebears first): (1) it fetches the surname's Forebears page and returns the countries in its "Most prevalent in" and "Highest density in" fields, labeled as where the name is common, not proven origin; (2) if Forebears lists none or cannot be read, a web search for the surname's origin; (3) if that also finds nothing, Forebears opens in a new tab for a manual check (if the browser blocks it, use the highlighted **Open Forebears** button). The contact list remains usable while the panel is open, and the result is a clue about the surname, not evidence of a contact's ancestry or nationality.
 

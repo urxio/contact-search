@@ -119,6 +119,12 @@ describeWithDatabase("multi-congregation database isolation", () => {
       { version: 17, name: "single active draft editor" },
       { version: 18, name: "platform surname origin research cache" },
       { version: 19, name: "unclear surname origin review contacts" },
+      { version: 20, name: "admin-only congregation instructions" },
+      { version: 21, name: "platform instructions for congregation admins" },
+      { version: 22, name: "admin instruction view acknowledgements" },
+      { version: 23, name: "current segment owner names" },
+      { version: 24, name: "potentially French export batches" },
+      { version: 25, name: "admin automated surname screening" },
     ])
   })
 
