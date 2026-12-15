@@ -22,7 +22,7 @@ type Item = {
   decision: ScreeningDecision; override_decision: ScreeningDecision | null; reason: string;
   origins: { country: string; explanation: string; sources: { url: string; title: string }[] }[]
 }
-type Results = { run: Run; items: Item[]; counts: Partial<Record<ScreeningDecision, number>>; page: number }
+type Results = { run: Run; items: Item[]; counts: Partial<Record<ScreeningDecision, number>>; page: number; unavailablePackageCount: number }
 const labels: Record<ScreeningDecision, string> = { keep: "Keep", review: "Review", low_priority: "Low priority" }
 const badge: Record<ScreeningDecision, string> = {
   keep: "bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200",
@@ -60,6 +60,7 @@ export function AutomatedScreening({ slug }: { slug: string }) {
   const refreshOverview = useCallback(async () => {
     const data = await jsonResponse(await fetch(base, { cache: "no-store" }))
     setPackages(data.packages)
+    setSelected(ids => ids.filter(id => data.packages.some((pkg: Package) => pkg.id === id)))
     setRuns(data.runs)
     setLookupAvailable(data.lookupAvailable)
     if (!initialized.current) {
@@ -140,7 +141,7 @@ export function AutomatedScreening({ slug }: { slug: string }) {
             <CardContent className="space-y-5">
               <fieldset disabled={busy}>
                 <legend className="mb-2 text-sm font-medium">ZIP packages</legend>
-                {!packages.length ? <p className="text-sm text-muted-foreground">No active Excel packages are available. Upload a package through ZIP coverage first.</p> : (
+                {!packages.length ? <p className="text-sm text-muted-foreground">No eligible Excel packages are available. Packages already submitted, completed, or assigned to other users are excluded.</p> : (
                   <div className="max-h-64 space-y-2 overflow-y-auto rounded-lg border p-3">
                     {packages.map(pkg => <label key={pkg.id} className="flex cursor-pointer items-start gap-3 rounded-lg p-2 hover:bg-muted/60">
                       <input type="checkbox" className="mt-1 h-4 w-4" checked={selected.includes(pkg.id)} onChange={e => setSelected(ids => e.target.checked ? [...ids, pkg.id] : ids.filter(id => id !== pkg.id))} />
@@ -148,7 +149,7 @@ export function AutomatedScreening({ slug }: { slug: string }) {
                     </label>)}
                   </div>
                 )}
-                <p className="mt-2 text-xs text-muted-foreground">Choose up to 10 packages and 25,000 contacts. Selected: {selectedCount.toLocaleString()} contacts.</p>
+                <p className="mt-2 text-xs text-muted-foreground">From Excel files uploaded through ZIP coverage in this workspace. Already submitted or completed packages and packages assigned to other users are excluded. Unassigned packages and your own assignments are eligible. Choose up to 10 packages and 25,000 contacts. Selected: {selectedCount.toLocaleString()} contacts.</p>
               </fieldset>
               <details className="rounded-lg border p-3">
                 <summary className="cursor-pointer text-sm font-medium">Target countries ({targets.length} selected)</summary>
@@ -189,6 +190,7 @@ export function AutomatedScreening({ slug }: { slug: string }) {
               <p role="status" className="text-sm text-muted-foreground">{run.surnames_done} of {run.surname_count} unique surnames processed · {run.lookup_count} / {run.lookup_limit} Luna calls · {run.contact_count.toLocaleString()} contacts</p>
               <progress aria-label="Surnames processed" className="h-2 w-full accent-primary" max={Math.max(run.surname_count, 1)} value={run.surnames_done} />
               {run.last_error && <p className="text-sm text-amber-700 dark:text-amber-300">{run.last_error}</p>}
+              {results.unavailablePackageCount > 0 && <p role="status" className="text-sm text-amber-700 dark:text-amber-300">{results.unavailablePackageCount} package(s) are no longer eligible. Saved results remain visible for reference; their contacts are excluded from new candidate exports.</p>}
               {run.stalled && <p className="text-sm text-amber-700 dark:text-amber-300">No progress has been saved for five minutes. Restart to recover the remaining work.</p>}
               {run.status === "paused" && <p className="text-xs text-muted-foreground">To allow more research, increase Maximum new lookups above, then resume. It is a total limit for this run, including previous calls.</p>}
               <p className="text-xs text-muted-foreground">You can leave this page while research runs. Pause or cancel prevents new calls; a call already in progress may finish. Export includes Keep and Review, including names not yet researched.</p>

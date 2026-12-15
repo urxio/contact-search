@@ -45,6 +45,7 @@ beforeAll(async () => {
   const { runMigrations } = await import("@/lib/migrations")
   await runMigrations()
   await query(`INSERT INTO users(id,email,display_name,password_hash) VALUES(1,'screening@example.test','Test Admin','test')`)
+  await query(`INSERT INTO users(id,email,display_name,password_hash) VALUES(3,'other@example.test','Other Member','test')`)
   await query(`INSERT INTO congregations(name,slug) VALUES('Other','screening-other')`)
   await query(`INSERT INTO congregation_memberships(user_id,congregation_id,role) VALUES(1,1,'admin')`)
   for (const tenant of [1, 2]) {
@@ -62,6 +63,9 @@ beforeEach(async () => {
   await query("DELETE FROM screening_runs")
   await query("DELETE FROM screening_surname_evidence")
   await query("DELETE FROM platform_surname_origin_cache")
+  await query("DELETE FROM submissions")
+  await query("DELETE FROM audit_events")
+  await query("UPDATE zt_segments SET owner='',owner_user_id=NULL,status='Not started'")
   await query("UPDATE congregation_memberships SET status='active',role='admin' WHERE user_id=1")
 })
 
@@ -104,6 +108,63 @@ describe("admin screening with PostgreSQL", () => {
   it("rejects packages belonging to another congregation", async () => {
     await expect(create(undefined, { packageIds: [2] })).rejects.toMatchObject({ status: 404 })
     expect((await query("SELECT count(*)::int count FROM screening_runs")).rows[0].count).toBe(0)
+  })
+  it.each([
+    ["another member's unopened assignment", "UPDATE zt_segments SET owner='Other Member',owner_user_id=3 WHERE congregation_id=1"],
+    ["another member's work in progress", "UPDATE zt_segments SET owner='Other Member',owner_user_id=3,status='In progress' WHERE congregation_id=1"],
+    ["a legacy named assignment", "UPDATE zt_segments SET owner='Legacy Member' WHERE congregation_id=1"],
+    ["a completed package", "UPDATE zt_segments SET status='Completed' WHERE congregation_id=1"],
+  ])("hides and rejects %s, even from a forged create request", async (_name, sql) => {
+    await query(sql)
+    const { GET, POST } = await import("@/app/api/c/[slug]/admin/screening/route")
+    expect((await (await GET(request("https://search.example/api/runs"), context(randomUUID()))).json()).packages).toEqual([])
+    const response = await POST(request("https://search.example/api/runs", "POST", {
+      requestId: randomUUID(), packageIds: [1], targetCountries: ["France"], useLuna: true, lookupLimit: 5,
+    }), context(randomUUID()))
+    expect(response.status).toBe(404)
+    expect((await query("SELECT count(*)::int count FROM screening_runs")).rows[0].count).toBe(0)
+    expect(state.dispatch).not.toHaveBeenCalled()
+  })
+  it("allows unassigned packages and the administrator's own assignment", async () => {
+    const { GET } = await import("@/app/api/c/[slug]/admin/screening/route")
+    expect((await (await GET(request("https://search.example/api/runs"), context(randomUUID()))).json()).packages.map((pkg: any) => pkg.id)).toEqual([1])
+    await query("UPDATE zt_segments SET owner='Test Admin',owner_user_id=1,status='In progress' WHERE congregation_id=1")
+    expect((await create()).status).toBe("queued")
+  })
+  it.each(["1-5", " 1 – 5 ", "1 to 5", "3—8", "5-10"])("excludes submitted overlapping pages %s even when archived and the package was released", async range => {
+    await query(`INSERT INTO submissions(congregation_id,user_id,territory_zipcode,territory_page_range,contacts,archived)
+      VALUES(1,'Example','12345',$1,'[]',TRUE)`, [range])
+    const { GET } = await import("@/app/api/c/[slug]/admin/screening/route")
+    expect((await (await GET(request("https://search.example/api/runs"), context(randomUUID()))).json()).packages).toEqual([])
+    await expect(create()).rejects.toMatchObject({ status: 404 })
+  })
+  it("does not exclude another range, ZIP, workspace or invalid submission range", async () => {
+    for (const [tenant, zip, range] of [[1, "12345", "6-10"], [1, "99999", "1-5"], [2, "12345", "1-5"], [1, "12345", "5-1"], [1, "12345", "unknown"]]) {
+      await query(`INSERT INTO submissions(congregation_id,user_id,territory_zipcode,territory_page_range,contacts) VALUES($1,'Example',$2,$3,'[]')`, [tenant,zip,range])
+    }
+    expect((await create()).status).toBe("queued")
+  })
+  it("excludes a submitted linked package even if draft ZIP/page text was edited", async () => {
+    await query(`INSERT INTO audit_events(actor_user_id,congregation_id,action,target_type,target_id,metadata)
+      SELECT 1,1,'submission.created','submission','123',jsonb_build_object('completedSegmentIds',jsonb_build_array(segment_id)) FROM contact_packages WHERE id=1`)
+    await expect(create()).rejects.toMatchObject({ status: 404 })
+  })
+  it.each(["assigned", "submitted"])("stops new research and resume and excludes exports after a package becomes %s", async change => {
+    const run = await create()
+    if (change === "assigned") await query("UPDATE zt_segments SET owner='Other Member',owner_user_id=3 WHERE congregation_id=1")
+    else await query(`INSERT INTO submissions(congregation_id,user_id,territory_zipcode,territory_page_range,contacts) VALUES(1,'Example','12345','1-5','[]')`)
+    expect(await work(run.id)).toBe("stop")
+    expect(state.research).not.toHaveBeenCalled()
+    expect((await query("SELECT status FROM screening_runs WHERE id=$1", [run.id])).rows[0].status).toBe("paused")
+    const { GET, PATCH } = await import("@/app/api/c/[slug]/admin/screening/[id]/route")
+    const saved = await (await GET(request("https://search.example/api/run"), context(run.id))).json()
+    expect(saved.unavailablePackageCount).toBe(1)
+    expect(saved.items).toHaveLength(3) // Saved audit results are retained.
+    const csv = await (await GET(request("https://search.example/api/run?download=csv"), context(run.id))).text()
+    expect(csv).not.toContain("Dupont")
+    expect(csv).not.toContain("Testunmappedalpha")
+    expect((await PATCH(request("https://search.example/api/run", "PATCH", { action: "resume" }), context(run.id))).status).toBe(409)
+    expect(state.dispatch).not.toHaveBeenCalled()
   })
   it("pauses before exceeding the lookup limit and resumes the remaining surnames", async () => {
     const run = await create([contact("Testunmappedalpha"),contact("Testunmappedbeta")], { lookupLimit: 1 })

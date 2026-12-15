@@ -4,6 +4,7 @@ import { getDictionarySet } from "@/lib/dictionary"
 import { normalizeSurname, validSurname } from "@/lib/surname-countries"
 import { researchSurnameOrigins } from "@/lib/surname-research"
 import { SCREENING_VERSION, screenSurname } from "@/lib/screening-policy"
+import { eligibleScreeningPackageIds, SCREENING_PACKAGE_ELIGIBILITY, SCREENING_PACKAGE_JOINS, SCREENING_UNAVAILABLE_MESSAGE } from "@/lib/screening-packages"
 
 export const SCREENING_MAX_CONTACTS = 25_000
 export const validRunId = (id: string) => /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(id)
@@ -25,12 +26,11 @@ export async function createScreeningRun(input: {
     if (active.rows[0].count >= 3) throw new ScreeningError(409, "This workspace already has three active runs. Pause or finish one first.")
     // Lock packages while freezing the source, never while doing remote research.
     const packages = await client.query(
-      `SELECT cp.id,cp.name,cp.contacts,cp.assignment_revision FROM contact_packages cp
-       JOIN zt_segments s ON s.id=cp.segment_id AND s.congregation_id=cp.congregation_id
-       WHERE cp.congregation_id=$1 AND cp.id=ANY($2::bigint[]) AND s.status<>'Completed'
-       ORDER BY cp.id FOR SHARE OF cp,s`, [input.congregationId, input.packageIds],
+      `SELECT cp.id,cp.name,cp.contacts,cp.assignment_revision ${SCREENING_PACKAGE_JOINS}
+       WHERE cp.congregation_id=$1 AND ${SCREENING_PACKAGE_ELIGIBILITY} AND cp.id=ANY($3::bigint[])
+       ORDER BY cp.id FOR SHARE OF cp,s`, [input.congregationId, input.userId, input.packageIds],
     )
-    if (packages.rows.length !== input.packageIds.length) throw new ScreeningError(404, "One or more active packages could not be found.")
+    if (packages.rows.length !== input.packageIds.length) throw new ScreeningError(404, SCREENING_UNAVAILABLE_MESSAGE)
     const total = packages.rows.reduce((n, row) => n + row.contacts.length, 0)
     if (!total || total > SCREENING_MAX_CONTACTS) throw new ScreeningError(400, `Choose packages containing between 1 and ${SCREENING_MAX_CONTACTS.toLocaleString()} contacts in total.`)
     const dictionary = await getDictionarySet(client)
@@ -129,6 +129,12 @@ export async function processScreeningItem(runId: string, generation: number): P
     if (!run || run.generation !== generation || !["queued", "running"].includes(run.status)) { await client.query("COMMIT"); return "stop" }
     if (!run.authorized) {
       await client.query(`UPDATE screening_runs SET status='paused',last_error='The initiating administrator no longer has access.',updated_at=NOW() WHERE id=$1`, [runId])
+      await client.query("COMMIT"); return "stop"
+    }
+    const packageIds = run.package_snapshots.map((pkg: { id: number }) => pkg.id)
+    const eligible = await eligibleScreeningPackageIds(client, run.congregation_id, run.execution_user_id, packageIds, true)
+    if (eligible.length !== packageIds.length) {
+      await client.query(`UPDATE screening_runs SET status='paused',last_error=$2,updated_at=NOW() WHERE id=$1`, [runId, SCREENING_UNAVAILABLE_MESSAGE])
       await client.query("COMMIT"); return "stop"
     }
     await client.query(`UPDATE screening_runs SET status='running',updated_at=NOW() WHERE id=$1`, [runId])

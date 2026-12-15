@@ -5,6 +5,7 @@ import { pool } from "@/lib/db"
 import { listScreeningRuns, validRunId } from "@/lib/screening-jobs"
 import { safeCsvCell } from "@/lib/screening-policy"
 import { dispatchScreeningRun } from "@/lib/screening-dispatch"
+import { eligibleScreeningPackageIds, SCREENING_PACKAGE_ELIGIBILITY, SCREENING_PACKAGE_JOINS, SCREENING_UNAVAILABLE_MESSAGE } from "@/lib/screening-packages"
 import { apiError, assertMultiTenantEnabled } from "../../../../_shared"
 
 type Context = { params: { slug: string; id: string } }
@@ -21,11 +22,17 @@ export async function GET(req: NextRequest, { params }: Context) {
     if (!validRunId(params.id)) return NextResponse.json({ error: "Screening run not found." }, { status: 404 })
     const [run] = await listScreeningRuns(auth.congregation.id, params.id)
     if (!run) return NextResponse.json({ error: "Screening run not found." }, { status: 404 })
+    const packageIds = run.package_snapshots.map((pkg: { id: number }) => pkg.id)
+    const eligibleIds = await eligibleScreeningPackageIds(pool, auth.congregation.id, auth.user.id, packageIds)
+    const unavailablePackageCount = packageIds.length - eligibleIds.length
     const filter = req.nextUrl.searchParams.get("decision") ?? "all"
     if (filter !== "all" && !decisions.includes(filter)) return NextResponse.json({ error: "Invalid result filter." }, { status: 400 })
     if (req.nextUrl.searchParams.get("download") === "csv") {
-      const items = await pool.query(`${itemSelect} WHERE i.run_id=$1 AND i.congregation_id=$2
-        AND COALESCE(i.override_decision,t.decision)<>'low_priority' ORDER BY i.package_id,i.source_row`, [params.id, auth.congregation.id])
+      // Read eligibility and export rows in the same database snapshot.
+      const items = await pool.query(`${itemSelect} WHERE i.run_id=$3 AND i.congregation_id=$1
+        AND i.package_id IN (SELECT cp.id ${SCREENING_PACKAGE_JOINS}
+          WHERE cp.congregation_id=$1 AND ${SCREENING_PACKAGE_ELIGIBILITY})
+        AND COALESCE(i.override_decision,t.decision)<>'low_priority' ORDER BY i.package_id,i.source_row`, [auth.congregation.id, auth.user.id, params.id])
       const rows: unknown[][] = [["First Name", "Last Name", "Address", "City", "Zipcode", "Phone", "Screening", "Reason", "Package", "Source Row", "Source URLs"]]
       for (const row of items.rows) {
         const c = row.contact
@@ -47,7 +54,7 @@ export async function GET(req: NextRequest, { params }: Context) {
         FROM screening_items i JOIN screening_tasks t ON t.run_id=i.run_id AND t.surname=i.surname
         WHERE i.run_id=$1 AND i.congregation_id=$2 GROUP BY COALESCE(i.override_decision,t.decision)`, [params.id, auth.congregation.id]),
     ])
-    return NextResponse.json({ run, items: items.rows, counts: Object.fromEntries(counts.rows.map(row => [row.decision, row.count])), page: parsedPage }, { headers: { "Cache-Control": "no-store" } })
+    return NextResponse.json({ run, items: items.rows, counts: Object.fromEntries(counts.rows.map(row => [row.decision, row.count])), page: parsedPage, unavailablePackageCount }, { headers: { "Cache-Control": "no-store" } })
   } catch (error) { return apiError(error) }
 }
 
@@ -72,6 +79,9 @@ export async function PATCH(req: NextRequest, { params }: Context) {
         [params.id,auth.congregation.id,body.action === "pause" ? "paused" : "cancelled"])
     } else if (body.action === "resume") {
       if (run.status !== "paused" && !run.stalled) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Only paused or stalled runs can be resumed." }, { status: 409 }) }
+      const packageIds = run.package_snapshots.map((pkg: { id: number }) => pkg.id)
+      const eligibleIds = await eligibleScreeningPackageIds(client, auth.congregation.id, auth.user.id, packageIds, true)
+      if (eligibleIds.length !== packageIds.length) { await client.query("ROLLBACK"); return NextResponse.json({ error: SCREENING_UNAVAILABLE_MESSAGE }, { status: 409 }) }
       const limit = Number(body.lookupLimit ?? run.lookup_limit)
       if (!Number.isInteger(limit) || limit < run.lookup_count || limit < 1 || limit > 1000) { await client.query("ROLLBACK"); return NextResponse.json({ error: "The lookup limit must cover previous calls and be at most 1,000." }, { status: 400 }) }
       resumeGeneration = run.generation + 1

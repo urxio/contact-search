@@ -5,6 +5,7 @@ import { PACKAGE_LIST_SELECT, serializePackage } from "@/lib/contact-packages"
 import { createScreeningRun, listScreeningRuns, ScreeningError, validRunId } from "@/lib/screening-jobs"
 import { screeningTargets } from "@/lib/screening-policy"
 import { dispatchScreeningRun } from "@/lib/screening-dispatch"
+import { SCREENING_PACKAGE_ELIGIBILITY } from "@/lib/screening-packages"
 import { apiError, assertMultiTenantEnabled, type RouteContext } from "../../../_shared"
 
 export const runtime = "nodejs"
@@ -15,7 +16,7 @@ export async function GET(_req: NextRequest, { params }: RouteContext) {
     assertMultiTenantEnabled()
     const auth = await requireCongregationAdmin(params.slug)
     const [packages, runs] = await Promise.all([
-      pool.query(`${PACKAGE_LIST_SELECT} WHERE cp.congregation_id=$1 AND s.status<>'Completed' ORDER BY cp.created_at DESC`, [auth.congregation.id]),
+      pool.query(`${PACKAGE_LIST_SELECT} WHERE cp.congregation_id=$1 AND ${SCREENING_PACKAGE_ELIGIBILITY} ORDER BY cp.created_at DESC`, [auth.congregation.id, auth.user.id]),
       listScreeningRuns(auth.congregation.id),
     ])
     return NextResponse.json({ packages: packages.rows.map(row => serializePackage(row, auth.user.id, true)), runs,
