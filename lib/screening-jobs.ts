@@ -11,6 +11,14 @@ import { eligibleScreeningPackageIds, SCREENING_PACKAGE_ELIGIBILITY, SCREENING_P
 
 export const SCREENING_MAX_CONTACTS = 25_000
 
+// Shared research stays reusable for 3 years when its strongest origin has at least two
+// sources; empty or single-source results expire after 60 days so they are researched again.
+export function evidenceFreshSql(table: string) {
+  return `(${table}.updated_at>NOW()-CASE WHEN jsonb_array_length(${table}.origins)>0
+    AND jsonb_array_length(COALESCE(${table}.origins->0->'sources','[]'::jsonb))>=2
+    THEN INTERVAL '3 years' ELSE INTERVAL '60 days' END)`
+}
+
 // Where saved evidence came from: a workspace admin's correction, platform-reviewed
 // research, or shared AI research. Corrections and reviews are trusted as given.
 export type EvidenceSource = "correction" | "manual" | "origin"
@@ -73,7 +81,7 @@ export async function createScreeningRun(input: {
        UNION ALL
        SELECT surname,origins,'origin' AS kind,1 priority FROM screening_surname_evidence
          WHERE surname=ANY($1::text[]) AND version=$2 AND origins IS NOT NULL
-           AND updated_at>NOW()-INTERVAL '180 days' ORDER BY priority`, [surnames,SCREENING_VERSION,input.congregationId],
+           AND ${evidenceFreshSql("screening_surname_evidence")} ORDER BY priority`, [surnames,SCREENING_VERSION,input.congregationId],
     )
     const reused = new Set<string>()
     for (const cached of available.rows) {
@@ -226,7 +234,7 @@ export async function processScreeningStep(runId: string, generation: number): P
       `SELECT origins,'correction' kind,0 priority FROM screening_surname_corrections WHERE congregation_id=$3 AND surname=$1
        UNION ALL SELECT origins,'manual' kind,1 priority FROM platform_surname_origin_cache WHERE surname=$1 AND reviewed_at IS NOT NULL
        UNION ALL SELECT origins,'origin' kind,2 priority FROM screening_surname_evidence
-         WHERE surname=$1 AND version=$2 AND origins IS NOT NULL AND updated_at>NOW()-INTERVAL '180 days'
+         WHERE surname=$1 AND version=$2 AND origins IS NOT NULL AND ${evidenceFreshSql("screening_surname_evidence")}
        ORDER BY priority LIMIT 1`, [task.surname, SCREENING_VERSION, run.congregation_id])
     const evidence = saved.rows[0]
     if (evidence) {
@@ -260,7 +268,7 @@ export async function processScreeningStep(runId: string, generation: number): P
       `INSERT INTO screening_surname_evidence(surname,version,lease_token,lease_until) VALUES($1,$2,$3,NOW()+INTERVAL '3 minutes')
        ON CONFLICT(surname,version) DO UPDATE SET lease_token=EXCLUDED.lease_token,lease_until=EXCLUDED.lease_until
        WHERE (screening_surname_evidence.lease_until IS NULL OR screening_surname_evidence.lease_until<NOW())
-         AND (screening_surname_evidence.origins IS NULL OR screening_surname_evidence.updated_at<=NOW()-INTERVAL '180 days')
+         AND (screening_surname_evidence.origins IS NULL OR NOT ${evidenceFreshSql("screening_surname_evidence")})
        RETURNING surname`, [task.surname, SCREENING_VERSION, lease],
     )
     if (!claimed.rows.length) { await client.query("COMMIT"); return { action: "next" } }

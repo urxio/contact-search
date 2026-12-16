@@ -428,6 +428,15 @@ const migrations: Migration[] = [{
       PRIMARY KEY(congregation_id,surname)
     )`)
   }
+},{
+  version:29,name:"dictionary suggestions from screening research",async run(client){
+    await client.query(`CREATE TABLE dictionary_suggestion_dismissals (
+      name TEXT PRIMARY KEY CHECK(length(name) BETWEEN 1 AND 120),
+      dismissed_by_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+      dismissed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`)
+    await client.query(`CREATE INDEX screening_tasks_surname_idx ON screening_tasks(surname)`)
+  }
 }]
 
 const LATEST_MIGRATION_VERSION = migrations[migrations.length - 1].version

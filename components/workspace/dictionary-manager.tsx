@@ -9,6 +9,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
+import { DictionarySuggestions } from "@/components/workspace/dictionary-suggestions"
 
 function pastedSurnames(value: string) {
   return value.split(/[\n\r\t,;]+/).map((name) => name.trim()).filter(Boolean)
@@ -72,6 +73,8 @@ export function DictionaryManager() {
   }
 
   return (
+    <div className="space-y-6">
+    <DictionarySuggestions onAdded={load} />
     <div className="grid gap-6 lg:grid-cols-[20rem_1fr]">
       <Card className="admin-card h-fit rounded-2xl">
         <CardHeader>
@@ -128,6 +131,7 @@ export function DictionaryManager() {
           )}
         </CardContent>
       </Card>
+    </div>
     </div>
   )
 }

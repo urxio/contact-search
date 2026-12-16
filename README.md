@@ -57,7 +57,9 @@ The mode snapshots package rows, keeps dictionary surname matches, and optionall
 the existing server-side `OPENROUTER_API_KEY` for Luna research of unique unmatched
 surnames. Research uses GPT-6 Luna. The per-run model setting accepts only models listed in
 `lib/screening-models.ts`, and a model is added only after a side-by-side check. Choose the target countries and a maximum number of new lookups; retries
-count against that cap. A run pauses when its limit is reached. Cached surname-only
+count against that cap. A run pauses when its limit is reached. Research whose strongest
+origin has two or more sources is reused for three years; empty or single-source results
+expire after 60 days so they are researched again. Cached surname-only
 evidence is shared across workspaces; package data and results remain scoped to the
 congregation. Legacy prevalence-only cache results are not treated as origin evidence.
 
@@ -92,6 +94,12 @@ correction applies to every contact with that surname in the run and to later sc
 the same workspace, without changing anyone's row decisions. A platform owner's correction is
 also saved as reviewed research for every workspace. Each correction is audited, and the
 workspace's count of reported mistakes is shown with the results.
+
+Platform owners see **Suggested from research** on the global dictionary page: surnames that
+research (two or more sources) or an admin's correction tied to a target country, and that the
+dictionary does not match yet. A platform owner's review or a correction outranks AI research.
+Nothing is added automatically; each suggestion is added or dismissed by a platform owner, and
+both are audited.
 
 Pause, resume and cancel are available. In-flight calls may finish after pause/cancel.
 If a run stalls for five minutes, the admin can restart it from saved progress. Network
