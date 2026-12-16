@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
-import { requireCongregationAdmin, validateMutationOrigin } from "@/lib/auth"
+import { validateMutationOrigin } from "@/lib/auth"
+import { requireScreeningAdmin } from "@/lib/screening-access"
 import { pool } from "@/lib/db"
 import { PACKAGE_LIST_SELECT, serializePackage } from "@/lib/contact-packages"
 import { createScreeningRun, listScreeningRuns, ScreeningError, validRunId } from "@/lib/screening-jobs"
@@ -15,7 +16,7 @@ export const dynamic = "force-dynamic"
 export async function GET(_req: NextRequest, { params }: RouteContext) {
   try {
     assertMultiTenantEnabled()
-    const auth = await requireCongregationAdmin(params.slug)
+    const auth = await requireScreeningAdmin(params.slug)
     const [packages, runs, corrections] = await Promise.all([
       pool.query(`${PACKAGE_LIST_SELECT} WHERE cp.congregation_id=$1 AND ${SCREENING_PACKAGE_ELIGIBILITY} ORDER BY cp.created_at DESC`, [auth.congregation.id, auth.user.id]),
       listScreeningRuns(auth.congregation.id),
@@ -33,7 +34,7 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
   try {
     assertMultiTenantEnabled()
     validateMutationOrigin(req)
-    const auth = await requireCongregationAdmin(params.slug)
+    const auth = await requireScreeningAdmin(params.slug)
     const body = await req.json()
     const packageIds = Array.isArray(body.packageIds) ? [...new Set<number>(body.packageIds)] : []
     const targets = screeningTargets(body.targetCountries)

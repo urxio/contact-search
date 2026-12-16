@@ -1,6 +1,14 @@
-import { AutomatedScreening } from "@/components/admin/automated-screening"
+import { notFound } from "next/navigation"
 
-export default function AdminScreeningPage({ params }: { params: { slug: string } }) {
-  // The enclosing admin layout enforces server-side administrator access.
+import { AutomatedScreening } from "@/components/admin/automated-screening"
+import { requireScreeningAdmin } from "@/lib/screening-access"
+
+export default async function AdminScreeningPage({ params }: { params: { slug: string } }) {
+  // The admin layout handles sign-in; screening itself is for platform owners only.
+  try {
+    await requireScreeningAdmin(params.slug)
+  } catch {
+    notFound()
+  }
   return <AutomatedScreening slug={params.slug} />
 }

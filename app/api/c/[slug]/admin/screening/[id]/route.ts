@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
-import { requireCongregationAdmin, validateMutationOrigin } from "@/lib/auth"
+import { validateMutationOrigin } from "@/lib/auth"
+import { requireScreeningAdmin } from "@/lib/screening-access"
 import type { PoolClient } from "pg"
 import { pool } from "@/lib/db"
 import { evidenceVerdict, listScreeningRuns, validRunId } from "@/lib/screening-jobs"
@@ -20,7 +21,7 @@ const itemSelect = `SELECT i.id,i.package_id,i.package_name,i.source_row,i.conta
 export async function GET(req: NextRequest, { params }: Context) {
   try {
     assertMultiTenantEnabled()
-    const auth = await requireCongregationAdmin(params.slug)
+    const auth = await requireScreeningAdmin(params.slug)
     if (!validRunId(params.id)) return NextResponse.json({ error: "Screening run not found." }, { status: 404 })
     const [run] = await listScreeningRuns(auth.congregation.id, params.id)
     if (!run) return NextResponse.json({ error: "Screening run not found." }, { status: 404 })
@@ -65,7 +66,7 @@ export async function PATCH(req: NextRequest, { params }: Context) {
   try {
     assertMultiTenantEnabled()
     validateMutationOrigin(req)
-    const auth = await requireCongregationAdmin(params.slug)
+    const auth = await requireScreeningAdmin(params.slug)
     if (!validRunId(params.id)) return NextResponse.json({ error: "Screening run not found." }, { status: 404 })
     const body = await req.json()
     client = await pool.connect()

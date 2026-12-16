@@ -3,7 +3,7 @@ import { PGlite } from "@electric-sql/pglite"
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { NextRequest } from "next/server"
 
-const state = vi.hoisted(() => ({ db: null as any, tenant: 1, admin: true, research: vi.fn(), dispatch: vi.fn() }))
+const state = vi.hoisted(() => ({ db: null as any, tenant: 1, admin: true, platform: true, research: vi.fn(), dispatch: vi.fn() }))
 vi.mock("@/lib/db-pool", () => ({ pool: {
   query: (sql: string, args?: unknown[]) => state.db.query(sql, args),
   connect: async () => ({ query: (sql: string, args?: unknown[]) => state.db.query(sql, args), release() {} }),
@@ -12,7 +12,7 @@ vi.mock("@/lib/auth", async (original) => {
   const auth = await original<typeof import("@/lib/auth")>()
   return { ...auth, requireCongregationAdmin: async () => {
     if (!state.admin) throw new auth.AuthError(404, "Workspace not found")
-    return { user: { id: 1, isPlatformAdmin: false }, congregation: { id: state.tenant }, membership: { role: "admin" } }
+    return { user: { id: 1, isPlatformAdmin: state.platform }, congregation: { id: state.tenant }, membership: { role: "admin" } }
   } }
 })
 vi.mock("@/lib/surname-research", () => ({ researchSurnameOrigins: state.research }))
@@ -58,7 +58,7 @@ beforeAll(async () => {
 })
 afterAll(async () => { await state.db?.close(); delete process.env.OPENROUTER_API_KEY })
 beforeEach(async () => {
-  state.tenant = 1; state.admin = true
+  state.tenant = 1; state.admin = true; state.platform = true
   process.env.MULTI_TENANT_ENABLED = "true"; process.env.OPENROUTER_API_KEY = "test-only"
   state.research.mockReset().mockResolvedValue([origin()]); state.dispatch.mockReset().mockResolvedValue(undefined)
   await query("DELETE FROM screening_runs")
@@ -312,6 +312,17 @@ describe("admin screening with PostgreSQL", () => {
     expect((await detail.PATCH(request("https://search.example/api/run", "PATCH", { action: "cancel" }), context(run.id))).status).toBe(404)
     expect(state.dispatch).not.toHaveBeenCalled()
   })
+  it("denies workspace admins who are not platform owners every screening API", async () => {
+    const run = await create()
+    state.platform = false
+    const collection = await import("@/app/api/c/[slug]/admin/screening/route")
+    const detail = await import("@/app/api/c/[slug]/admin/screening/[id]/route")
+    expect((await collection.GET(request("https://search.example/api/runs"), context(run.id))).status).toBe(404)
+    expect((await collection.POST(request("https://search.example/api/runs", "POST", {}), context(run.id))).status).toBe(404)
+    expect((await detail.GET(request("https://search.example/api/run?download=csv"), context(run.id))).status).toBe(404)
+    expect((await detail.PATCH(request("https://search.example/api/run", "PATCH", { action: "correct", surname: "testunmappedalpha", country: "France" }), context(run.id))).status).toBe(404)
+    expect(state.dispatch).not.toHaveBeenCalled()
+  })
   it("creates and dispatches only one background run for a retried admin request", async () => {
     const { POST } = await import("@/app/api/c/[slug]/admin/screening/route")
     const body = { requestId: randomUUID(), packageIds: [1], targetCountries: ["France"], useLuna: true, lookupLimit: 5 }
@@ -366,10 +377,10 @@ describe("admin screening with PostgreSQL", () => {
     expect(items.map((item: any) => item.decision).sort()).toEqual(["keep", "low_priority"]) // the admin's row decision is kept
     expect(items[0]).toMatchObject({ flag: null, resolution: "manual_cache" })
     expect(items[0].corrected_at).not.toBeNull()
-    // Workspace admins do not change research shared with other workspaces.
-    expect((await query("SELECT count(*)::int count FROM platform_surname_origin_cache")).rows[0].count).toBe(0)
+    // Only platform owners can screen, so a correction is also shared with every workspace.
+    expect((await query("SELECT count(*)::int count FROM platform_surname_origin_cache")).rows[0].count).toBe(1)
     const audit = (await query("SELECT metadata FROM audit_events WHERE action='screening.correct'")).rows[0].metadata
-    expect(audit).toMatchObject({ surname: "testunmappedalpha", country: "France", previousDecision: "review", previousFlag: "thin_evidence", previousCountries: ["India"], sharedPlatformWide: false })
+    expect(audit).toMatchObject({ surname: "testunmappedalpha", country: "France", previousDecision: "review", previousFlag: "thin_evidence", previousCountries: ["India"], sharedPlatformWide: true })
     state.research.mockClear()
     const later = await create([contact("Testunmappedalpha")])
     expect(later.status).toBe("completed")

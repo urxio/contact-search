@@ -4,8 +4,9 @@ import { AdminSubnav } from "@/components/admin/admin-subnav"
 import { AuthError, requireCongregationAdmin } from "@/lib/auth"
 
 export default async function CongregationAdminLayout({ children, params }: { children: React.ReactNode; params: { slug: string } }) {
+  let isPlatformAdmin = false
   try {
-    await requireCongregationAdmin(params.slug)
+    isPlatformAdmin = (await requireCongregationAdmin(params.slug)).user.isPlatformAdmin
   } catch (error) {
     if (error instanceof AuthError && error.status === 401) redirect(`/auth/sign-in?next=/c/${encodeURIComponent(params.slug)}/admin`)
     notFound()
@@ -16,7 +17,7 @@ export default async function CongregationAdminLayout({ children, params }: { ch
     <div>
       <div className="mx-auto max-w-7xl px-4 pt-6 sm:px-6 lg:px-8">
         <h1 className="sr-only">Admin</h1>
-        <AdminSubnav slug={params.slug} />
+        <AdminSubnav slug={params.slug} showScreening={isPlatformAdmin} />
       </div>
       {children}
     </div>

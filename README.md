@@ -41,8 +41,8 @@ Legacy pages and APIs remain available only while the feature flag is off. Once 
 
 ## Admin automated screening
 
-Congregation administrators and platform owners can use **Admin → Automated screening**
-to screen up to 10 ZIP packages (25,000 contacts per run) from Excel files uploaded
+Only platform owners can use **Admin → Automated screening**; workspace administrators
+do not see the tab, and its page and APIs return 404 for them. It can screen up to 10 ZIP packages (25,000 contacts per run) from Excel files uploaded
 through ZIP coverage in the current workspace. Only unassigned packages and the
 administrator's own assignments are eligible. Completed packages, submitted ZIP/page
 ranges (including archived submissions and overlapping ranges), and packages assigned
@@ -50,7 +50,7 @@ to other users are excluded. Eligibility is checked in the picker and again when
 creating, processing, resuming, and exporting a run. If a package becomes unavailable,
 further research pauses; a call already in flight may finish. Saved results remain
 visible for reference, but candidate exports exclude packages that are no longer
-eligible. Members cannot access
+eligible. Members and workspace administrators cannot access
 the page or its create, read, control, review, or download APIs.
 
 The mode snapshots package rows, keeps dictionary surname matches, and optionally uses
