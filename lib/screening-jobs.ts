@@ -4,11 +4,23 @@ import { getDictionarySet } from "@/lib/dictionary"
 import { normalizeSurname, validSurname } from "@/lib/surname-countries"
 import { researchSurnameOrigins } from "@/lib/surname-research"
 import { SCREENING_VERSION, screenSurname } from "@/lib/screening-policy"
+import type { SurnameOrigin } from "@/lib/surname-origins"
 import { DEFAULT_SCREENING_MODEL, type ScreeningResearchModel } from "@/lib/screening-models"
 import { classifyResearchFailure, SCREENING_MAX_ATTEMPTS, screeningGlobalConcurrency } from "@/lib/screening-failures"
 import { eligibleScreeningPackageIds, SCREENING_PACKAGE_ELIGIBILITY, SCREENING_PACKAGE_JOINS, SCREENING_UNAVAILABLE_MESSAGE } from "@/lib/screening-packages"
 
 export const SCREENING_MAX_CONTACTS = 25_000
+
+// Where saved evidence came from: a workspace admin's correction, platform-reviewed
+// research, or shared AI research. Corrections and reviews are trusted as given.
+export type EvidenceSource = "correction" | "manual" | "origin"
+export function evidenceVerdict(surname: string, targets: string[], source: EvidenceSource, origins: SurnameOrigin[]) {
+  const verdict = screenSurname({ surname, dictionary: new Set(), targets, evidence: { kind: source === "origin" ? "origin" : "manual", origins } })
+  if (source === "correction") verdict.reason = origins.length
+    ? verdict.reason.replace("Reviewed surname", "Administrator-corrected surname")
+    : "An administrator marked this surname's origin as unclear. Review manually."
+  return { ...verdict, evidence_kind: source, resolution: source === "origin" ? "evidence_cache" : "manual_cache" }
+}
 export const validRunId = (id: string) => /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(id)
 export class ScreeningError extends Error {
   constructor(public status: number, message: string) { super(message) }
@@ -37,7 +49,7 @@ export async function createScreeningRun(input: {
     if (!total || total > SCREENING_MAX_CONTACTS) throw new ScreeningError(400, `Choose packages containing between 1 and ${SCREENING_MAX_CONTACTS.toLocaleString()} contacts in total.`)
     const dictionary = await getDictionarySet(client)
     const tasks = new Map<string, { surname: string; status: string; decision: string; reason: string; origins: unknown[];
-      evidence_kind: string | null; contact_count: number; resolution: string | null }>()
+      evidence_kind: string | null; contact_count: number; resolution: string | null; flag: string | null }>()
     const items: object[] = []
     for (const row of packages.rows) {
       for (const [index, contact] of row.contacts.entries()) {
@@ -53,21 +65,22 @@ export async function createScreeningRun(input: {
     // Reuse free research even when new paid Luna lookups are switched off.
     const surnames = [...tasks.keys()]
     const available = await client.query(
-      `SELECT surname,origins,'manual' AS kind,0 priority FROM platform_surname_origin_cache
+      `SELECT surname,origins,'correction' AS kind,-1 priority FROM screening_surname_corrections
+         WHERE surname=ANY($1::text[]) AND congregation_id=$3
+       UNION ALL
+       SELECT surname,origins,'manual' AS kind,0 priority FROM platform_surname_origin_cache
          WHERE surname=ANY($1::text[]) AND reviewed_at IS NOT NULL
        UNION ALL
        SELECT surname,origins,'origin' AS kind,1 priority FROM screening_surname_evidence
          WHERE surname=ANY($1::text[]) AND version=$2 AND origins IS NOT NULL
-           AND updated_at>NOW()-INTERVAL '180 days' ORDER BY priority`, [surnames,SCREENING_VERSION],
+           AND updated_at>NOW()-INTERVAL '180 days' ORDER BY priority`, [surnames,SCREENING_VERSION,input.congregationId],
     )
     const reused = new Set<string>()
     for (const cached of available.rows) {
       const task = tasks.get(cached.surname)!
       if (task.decision === "keep" || reused.has(cached.surname)) continue
       reused.add(cached.surname)
-      Object.assign(task, screenSurname({ surname: task.surname, dictionary: new Set(), targets: input.targets,
-        evidence: { kind: cached.kind, origins: cached.origins } }),
-        { status: "done", origins: cached.origins, evidence_kind: cached.kind, resolution: cached.kind === "manual" ? "manual_cache" : "evidence_cache" })
+      Object.assign(task, evidenceVerdict(task.surname, input.targets, cached.kind, cached.origins), { status: "done", origins: cached.origins })
     }
     const id = input.requestId
     const snapshots = packages.rows.map(row => ({ id: Number(row.id), name: row.name,
@@ -83,9 +96,9 @@ export async function createScreeningRun(input: {
         SCREENING_VERSION, JSON.stringify(snapshots), input.useLuna, input.lookupLimit, input.researchModel ?? DEFAULT_SCREENING_MODEL],
     )
     await client.query(
-      `INSERT INTO screening_tasks(run_id,surname,status,decision,reason,origins,evidence_kind,contact_count,resolution)
-       SELECT $1,surname,status,decision,reason,origins,evidence_kind,contact_count,resolution FROM jsonb_to_recordset($2::jsonb)
-       AS task(surname TEXT,status TEXT,decision TEXT,reason TEXT,origins JSONB,evidence_kind TEXT,contact_count INT,resolution TEXT)`, [id, JSON.stringify([...tasks.values()])],
+      `INSERT INTO screening_tasks(run_id,surname,status,decision,reason,origins,evidence_kind,contact_count,resolution,flag)
+       SELECT $1,surname,status,decision,reason,origins,evidence_kind,contact_count,resolution,flag FROM jsonb_to_recordset($2::jsonb)
+       AS task(surname TEXT,status TEXT,decision TEXT,reason TEXT,origins JSONB,evidence_kind TEXT,contact_count INT,resolution TEXT,flag TEXT)`, [id, JSON.stringify([...tasks.values()])],
     )
     await client.query(
       `INSERT INTO screening_items(run_id,congregation_id,package_id,package_name,source_row,surname,contact)
@@ -112,6 +125,7 @@ export async function listScreeningRuns(congregationId: number, id?: string) {
          'researched', m.researched, 'failed', m.failed, 'notResearched', m.not_researched,
          'pending', m.pending, 'inFlight', m.in_flight, 'waitingRetry', m.waiting_retry, 'nextRetryAt', m.next_retry_at,
          'avgLookupMs', m.avg_lookup_ms, 'maxLookupMs', m.max_lookup_ms, 'researchTimeMs', m.research_time_ms,
+         'flagged', m.flagged, 'corrected', m.corrected,
          'providerCooldownUntil', (SELECT cooldown_until FROM screening_provider_state WHERE id=1 AND cooldown_until>NOW())
        ) metrics
      FROM screening_runs r CROSS JOIN LATERAL (
@@ -128,7 +142,9 @@ export async function listScreeningRuns(congregationId: number, id?: string) {
          min(t.not_before) FILTER (WHERE t.status='pending' AND t.not_before>NOW()) next_retry_at,
          round(avg(t.last_duration_ms) FILTER (WHERE t.resolution='luna'))::int avg_lookup_ms,
          max(t.last_duration_ms) FILTER (WHERE t.resolution='luna') max_lookup_ms,
-         COALESCE(sum(t.total_duration_ms),0)::bigint research_time_ms
+         COALESCE(sum(t.total_duration_ms),0)::bigint research_time_ms,
+         count(*) FILTER (WHERE t.status='done' AND t.flag IS NOT NULL)::int flagged,
+         count(*) FILTER (WHERE t.corrected_at IS NOT NULL)::int corrected
        FROM screening_tasks t WHERE t.run_id=r.id) m
      WHERE r.congregation_id=$1 ${id ? "AND r.id=$2" : ""}
      ORDER BY r.created_at DESC LIMIT 30`, id ? [congregationId, id] : [congregationId],
@@ -206,16 +222,18 @@ export async function processScreeningStep(runId: string, generation: number): P
       const backoff = remaining.backoff_ms === null ? Infinity : Number(remaining.backoff_ms)
       return { action: "wait", waitMs: clampWait(remaining.blocked ? Math.min(DEFAULT_WAIT_MS, backoff) : backoff) }
     }
-    const manual = await client.query(`SELECT origins FROM platform_surname_origin_cache WHERE surname=$1 AND reviewed_at IS NOT NULL`, [task.surname])
-    const cached = await client.query(`SELECT origins FROM screening_surname_evidence WHERE surname=$1 AND version=$2 AND origins IS NOT NULL AND updated_at>NOW()-INTERVAL '180 days'`, [task.surname, SCREENING_VERSION])
-    const evidence = manual.rows[0] ?? cached.rows[0]
+    const saved = await client.query(
+      `SELECT origins,'correction' kind,0 priority FROM screening_surname_corrections WHERE congregation_id=$3 AND surname=$1
+       UNION ALL SELECT origins,'manual' kind,1 priority FROM platform_surname_origin_cache WHERE surname=$1 AND reviewed_at IS NOT NULL
+       UNION ALL SELECT origins,'origin' kind,2 priority FROM screening_surname_evidence
+         WHERE surname=$1 AND version=$2 AND origins IS NOT NULL AND updated_at>NOW()-INTERVAL '180 days'
+       ORDER BY priority LIMIT 1`, [task.surname, SCREENING_VERSION, run.congregation_id])
+    const evidence = saved.rows[0]
     if (evidence) {
-      const kind = manual.rows[0] ? "manual" : "origin"
-      const verdict = screenSurname({ surname: task.surname, dictionary: new Set(), targets: run.target_countries,
-        evidence: { kind, origins: evidence.origins } })
+      const verdict = evidenceVerdict(task.surname, run.target_countries, evidence.kind, evidence.origins)
       await client.query(`UPDATE screening_tasks SET status='done',decision=$3,reason=$4,origins=$5::jsonb,evidence_kind=$6,lease_until=NULL,
-          not_before=NULL,resolution=$7 WHERE run_id=$1 AND surname=$2`,
-        [runId, task.surname, verdict.decision, verdict.reason, JSON.stringify(evidence.origins), kind, kind === "manual" ? "manual_cache" : "evidence_cache"])
+          not_before=NULL,resolution=$7,flag=$8 WHERE run_id=$1 AND surname=$2`,
+        [runId, task.surname, verdict.decision, verdict.reason, JSON.stringify(evidence.origins), verdict.evidence_kind, verdict.resolution, verdict.flag])
       await client.query("COMMIT"); return { action: "next" }
     }
     // An expired lease may represent an uncertain provider response. Count each new
@@ -281,8 +299,8 @@ export async function processScreeningStep(runId: string, generation: number): P
     [task.surname, SCREENING_VERSION, lease, JSON.stringify(origins), run.research_model ?? DEFAULT_SCREENING_MODEL])
   const verdict = screenSurname({ surname: task.surname, dictionary: new Set(), targets: run.target_countries, evidence: { kind: "origin", origins } })
   await pool.query(`UPDATE screening_tasks SET status='done',decision=$4,reason=$5,origins=$6::jsonb,evidence_kind='origin',lease_until=NULL,
-      resolution='luna',last_outcome=$7,last_http_status=NULL,last_duration_ms=$8::int,total_duration_ms=total_duration_ms+$8::int,researched_at=NOW()
+      resolution='luna',flag=$9,last_outcome=$7,last_http_status=NULL,last_duration_ms=$8::int,total_duration_ms=total_duration_ms+$8::int,researched_at=NOW()
     WHERE run_id=$1 AND surname=$2 AND lease_token=$3`,
-    [runId, task.surname, lease, verdict.decision, verdict.reason, JSON.stringify(origins), origins.length ? "found" : "no_origin", elapsed])
+    [runId, task.surname, lease, verdict.decision, verdict.reason, JSON.stringify(origins), origins.length ? "found" : "no_origin", elapsed, verdict.flag])
   return { action: "next" }
 }

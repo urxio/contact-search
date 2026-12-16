@@ -27,18 +27,38 @@ export function dictionaryMatches(value: string, dictionary: Set<string>) {
   const normalized = normalizeName(value.replace(/[’‘]/g, "'")).replace(/\s+/g, " ")
   return Boolean(normalized) && (dictionary.has(normalized) || normalized.split(/\s+/).some(part => dictionary.has(part)))
 }
+export type ScreeningFlag = "thin_evidence" | "mixed_evidence"
+export const SCREENING_MIN_SOURCES_FOR_LOW_PRIORITY = 2
+
 export function screenSurname(input: {
   surname: string; dictionary: Set<string>; targets: string[]; evidence?: ScreeningEvidence | null
-}): { decision: ScreeningDecision; reason: string } {
-  if (!input.surname.trim()) return { decision: "review", reason: "A surname is missing." }
-  if (dictionaryMatches(input.surname, input.dictionary)) return { decision: "keep", reason: "Surname matches the platform French dictionary." }
+}): { decision: ScreeningDecision; reason: string; flag: ScreeningFlag | null } {
+  if (!input.surname.trim()) return { decision: "review", reason: "A surname is missing.", flag: null }
+  if (dictionaryMatches(input.surname, input.dictionary)) return { decision: "keep", reason: "Surname matches the platform French dictionary.", flag: null }
   const origins = input.evidence?.origins ?? []
   const targets = new Set(input.targets.map(countryKey))
-  const matches = origins.filter(origin => targets.has(countryKey(origin.country)))
-  if (matches.length) return { decision: "keep", reason: `Supported surname association: ${matches.map(origin => origin.country).join(", ")}.` }
+  const isTarget = (origin: SurnameOrigin) => targets.has(countryKey(origin.country))
   // Empty, partial, failed and old prevalence-only results are never negative evidence.
-  if (!origins.length) return { decision: "review", reason: "No supported surname origin found. Keep for manual review." }
-  return { decision: "low_priority", reason: `Reported surname origins are outside the selected countries: ${origins.map(origin => origin.country).join(", ")}. This is a reversible suggestion.` }
+  if (!origins.length) return { decision: "review", reason: "No supported surname origin found. Keep for manual review.", flag: null }
+  const matches = origins.filter(isTarget)
+  const listed = origins.map(origin => origin.country).join(", ")
+  // A person reviewed this surname: trust their association as given.
+  if (input.evidence?.kind === "manual") {
+    if (matches.length) return { decision: "keep", reason: `Reviewed surname association: ${matches.map(origin => origin.country).join(", ")}.`, flag: null }
+    return { decision: "low_priority", reason: `Reviewed surname origins are outside the selected countries: ${listed}. This is a reversible suggestion.`, flag: null }
+  }
+  // Research lists countries by strength of evidence. Keep only when the strongest one is a target.
+  if (isTarget(origins[0])) return { decision: "keep", reason: `Supported surname association: ${matches.map(origin => origin.country).join(", ")}.`, flag: null }
+  if (matches.length) {
+    return { decision: "review", flag: "mixed_evidence",
+      reason: `Mixed evidence: the strongest reported origin is ${origins[0].country}, with a weaker association to ${matches.map(origin => origin.country).join(", ")}. Review manually.` }
+  }
+  // Never lower a contact on a single source; one page can be wrong.
+  if ((origins[0].sources?.length ?? 0) < SCREENING_MIN_SOURCES_FOR_LOW_PRIORITY) {
+    return { decision: "review", flag: "thin_evidence",
+      reason: `${origins[0].sources?.length ? "Only one source supports" : "No source supports"} the reported origin (${origins[0].country}). Review manually before lowering priority.` }
+  }
+  return { decision: "low_priority", reason: `Reported surname origins are outside the selected countries: ${listed}. This is a reversible suggestion.`, flag: null }
 }
 
 export function screeningTargets(value: unknown): string[] | null {

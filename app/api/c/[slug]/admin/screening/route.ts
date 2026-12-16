@@ -16,12 +16,16 @@ export async function GET(_req: NextRequest, { params }: RouteContext) {
   try {
     assertMultiTenantEnabled()
     const auth = await requireCongregationAdmin(params.slug)
-    const [packages, runs] = await Promise.all([
+    const [packages, runs, corrections] = await Promise.all([
       pool.query(`${PACKAGE_LIST_SELECT} WHERE cp.congregation_id=$1 AND ${SCREENING_PACKAGE_ELIGIBILITY} ORDER BY cp.created_at DESC`, [auth.congregation.id, auth.user.id]),
       listScreeningRuns(auth.congregation.id),
+      // Reported research mistakes in this workspace, for tracking accuracy over time.
+      pool.query(`SELECT count(*)::int total, count(*) FILTER (WHERE created_at>NOW()-INTERVAL '30 days')::int last_30_days
+        FROM audit_events WHERE congregation_id=$1 AND action='screening.correct'`, [auth.congregation.id]),
     ])
     return NextResponse.json({ packages: packages.rows.map(row => serializePackage(row, auth.user.id, true)), runs,
-      lookupAvailable: Boolean(process.env.OPENROUTER_API_KEY), researchModels: SCREENING_RESEARCH_MODELS }, { headers: { "Cache-Control": "no-store" } })
+      lookupAvailable: Boolean(process.env.OPENROUTER_API_KEY), researchModels: SCREENING_RESEARCH_MODELS,
+      corrections: { total: corrections.rows[0].total, last30Days: corrections.rows[0].last_30_days } }, { headers: { "Cache-Control": "no-store" } })
   } catch (error) { return apiError(error) }
 }
 

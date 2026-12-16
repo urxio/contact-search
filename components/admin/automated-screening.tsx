@@ -16,6 +16,7 @@ type Metrics = {
   contactsDone: number; dictionaryMatches: number; cacheHits: number; researched: number;
   failed: number; notResearched: number; pending: number; inFlight: number; waitingRetry: number;
   nextRetryAt: string | null; avgLookupMs: number | null; providerCooldownUntil: string | null
+  flagged?: number; corrected?: number
 }
 type Run = {
   id: string; status: "queued" | "running" | "paused" | "completed" | "cancelled";
@@ -30,6 +31,7 @@ type Item = {
   origins: { country: string; explanation: string; sources: { url: string; title: string }[] }[]
   resolution?: "dictionary" | "manual_cache" | "evidence_cache" | "luna" | "failed" | "not_researched" | null;
   not_before?: string | null; surname_contact_count?: number
+  flag?: "thin_evidence" | "mixed_evidence" | null; corrected_at?: string | null
 }
 type Results = { run: Run; items: Item[]; counts: Partial<Record<ScreeningDecision, number>>; page: number; unavailablePackageCount: number }
 const labels: Record<ScreeningDecision, string> = { keep: "Keep", review: "Review", low_priority: "Low priority" }
@@ -49,9 +51,15 @@ async function jsonResponse(response: Response) {
   return body
 }
 
+const flagLabels = { thin_evidence: "Only one source", mixed_evidence: "Mixed evidence" }
+
 function Evidence({ item }: { item: Item }) {
   const retrying = item.status !== "done" && item.not_before && new Date(item.not_before).getTime() > Date.now()
   return <div className="space-y-2 text-sm leading-relaxed">
+    {(item.flag || item.corrected_at) && <div className="flex flex-wrap gap-1.5">
+      {item.flag && <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-900 dark:bg-amber-950 dark:text-amber-200"><AlertCircle aria-hidden="true" className="h-3 w-3" />{flagLabels[item.flag]}</span>}
+      {item.corrected_at && <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2 py-0.5 text-[11px] font-medium text-sky-900 dark:bg-sky-950 dark:text-sky-200"><CheckCircle2 aria-hidden="true" className="h-3 w-3" />Corrected by admin</span>}
+    </div>}
     {item.resolution && <p className="text-xs font-medium">{resolutionLabels[item.resolution]}</p>}
     <p className="text-muted-foreground">{item.status !== "done" && !item.override_decision ? "Awaiting research. Included in Review until a result is available." : item.reason}</p>
     {retrying && <p className="text-xs text-muted-foreground">Retry scheduled after {formatTime(item.not_before!)}.</p>}
@@ -61,6 +69,28 @@ function Evidence({ item }: { item: Item }) {
       <p className="my-2 text-xs text-muted-foreground">{origin.explanation}</p>
       <div className="flex flex-wrap gap-x-3 gap-y-1">{origin.sources.map(source => <a key={source.url} href={source.url} target="_blank" rel="noopener noreferrer" className="break-words text-xs text-primary underline underline-offset-4">{source.title || "View source"}<span className="sr-only"> (opens in a new tab)</span></a>)}</div>
     </details>)}
+  </div>
+}
+
+// Corrects the research for a surname: all its contacts in this run and later screenings.
+function CorrectionControl({ item, busy, onCorrect }: { item: Item; busy: boolean; onCorrect: (country: string | null) => Promise<boolean> }) {
+  const [open, setOpen] = useState(false)
+  const [country, setCountry] = useState("")
+  if (item.status !== "done" || item.resolution === "dictionary") return null
+  const listId = `correction-countries-${item.id}`
+  const count = item.surname_contact_count ?? 1
+  if (!open) return <button type="button" disabled={busy} className="text-xs text-primary underline-offset-4 hover:underline disabled:opacity-50" onClick={() => setOpen(true)}>{item.corrected_at ? "Change correction" : "Wrong result?"}</button>
+  const submit = async (value: string | null) => { if (await onCorrect(value)) { setOpen(false); setCountry("") } }
+  return <div className="space-y-2 rounded-lg border bg-muted/30 p-3">
+    <label htmlFor={`correction-${item.id}`} className="block text-xs font-medium">Correct origin for “{item.contact.lastName}”</label>
+    <Input id={`correction-${item.id}`} list={listId} className="h-9 bg-background" placeholder="Country, e.g. Burkina Faso" maxLength={80} value={country} disabled={busy} onChange={e => setCountry(e.target.value)} />
+    <datalist id={listId}>{SCREENING_COUNTRIES.map(value => <option key={value} value={value} />)}</datalist>
+    <p className="text-[11px] leading-relaxed text-muted-foreground">Applies to {count === 1 ? "this contact" : `all ${formatCount(count)} contacts with this surname`} in this run and to future screenings in this workspace. Your own Keep/Review choices stay as they are.</p>
+    <div className="flex flex-wrap gap-2">
+      <Button size="sm" disabled={busy || !country.trim()} onClick={() => void submit(country.trim())}>Save country</Button>
+      <Button size="sm" variant="outline" disabled={busy} onClick={() => void submit(null)}>Origin unclear</Button>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setOpen(false); setCountry("") }}>Cancel</Button>
+    </div>
   </div>
 }
 
@@ -83,6 +113,7 @@ export function AutomatedScreening({ slug }: { slug: string }) {
   const [lookupLimit, setLookupLimit] = useState(50)
   const [researchModels, setResearchModels] = useState<{ id: string; label: string; description: string }[]>([])
   const [researchModel, setResearchModel] = useState("")
+  const [corrections, setCorrections] = useState<{ total: number; last30Days: number } | null>(null)
   const [resumeLimit, setResumeLimit] = useState(50)
   const [runId, setRunId] = useState("")
   const [results, setResults] = useState<Results | null>(null)
@@ -106,6 +137,7 @@ export function AutomatedScreening({ slug }: { slug: string }) {
     setRuns(data.runs)
     setLookupAvailable(data.lookupAvailable)
     setResearchModels(data.researchModels ?? [])
+    setCorrections(data.corrections ?? null)
     setResearchModel(current => current || data.researchModels?.[0]?.id || "")
     if (!initialized.current) {
       initialized.current = true
@@ -186,7 +218,8 @@ export function AutomatedScreening({ slug }: { slug: string }) {
     try {
       await jsonResponse(await fetch(`${base}/${runId}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }))
       await Promise.all([refreshResults(), refreshOverview()])
-    } catch (e) { setError((e as Error).message) }
+      return true
+    } catch (e) { setError((e as Error).message); return false }
     finally { setBusy(false) }
   }
 
@@ -280,18 +313,18 @@ export function AutomatedScreening({ slug }: { slug: string }) {
               <p className="text-xs leading-relaxed text-muted-foreground">{activeRun ? "Updates automatically. You can leave this page while research continues." : "Saved results remain available here."} Export includes Keep and Review, including names awaiting research.</p>
             </CardHeader><CardContent className="pt-5">
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{[{ title: "Contacts in run", value: run.contact_count, hint: "Original package rows" }, { title: "Keep", value: results.counts.keep ?? 0, hint: "Dictionary or sourced matches" }, { title: "Review", value: results.counts.review ?? 0, hint: "Uncertain or awaiting research" }, { title: "Luna lookups", value: run.lookup_count, hint: `of ${formatCount(run.lookup_limit)} allowed` }].map(stat => <div key={stat.title} className="min-w-0 rounded-xl border p-3 sm:p-4"><p className="text-xs text-muted-foreground">{stat.title}</p><p className="my-1 text-2xl font-semibold tabular-nums tracking-tight">{formatCount(stat.value)}</p><p className="text-[11px] leading-relaxed text-muted-foreground">{stat.hint}</p></div>)}</div>
-              {metrics && <details className="mt-4 rounded-xl border px-4 py-3"><summary className="cursor-pointer text-sm font-medium">Processing details <span className="font-normal text-muted-foreground">· {formatCount(run.surnames_done)} / {formatCount(run.surname_count)} surnames</span></summary><dl className="mt-4 grid gap-4 text-xs sm:grid-cols-3"><div><dt className="text-muted-foreground">Dictionary / saved research</dt><dd className="mt-1 font-medium">{breakdownKnown ? `${formatCount(metrics.dictionaryMatches)} / ${formatCount(metrics.cacheHits)} surnames` : "Not recorded for this earlier run"}</dd></div><div><dt className="text-muted-foreground">Researching / waiting to retry</dt><dd className="mt-1 font-medium">{metrics.inFlight} / {metrics.waitingRetry} surnames</dd></div><div><dt className="text-muted-foreground">Average successful lookup</dt><dd className="mt-1 font-medium">{metrics.avgLookupMs === null ? "No timing available yet" : `${(metrics.avgLookupMs / 1000).toFixed(1)} seconds`}</dd></div></dl><p className="mt-3 text-xs leading-relaxed text-muted-foreground">Repeated surnames are researched together. The names covering more contacts go first.</p></details>}
+              {metrics && <details className="mt-4 rounded-xl border px-4 py-3"><summary className="cursor-pointer text-sm font-medium">Processing details <span className="font-normal text-muted-foreground">· {formatCount(run.surnames_done)} / {formatCount(run.surname_count)} surnames</span></summary><dl className="mt-4 grid gap-4 text-xs sm:grid-cols-3"><div><dt className="text-muted-foreground">Dictionary / saved research</dt><dd className="mt-1 font-medium">{breakdownKnown ? `${formatCount(metrics.dictionaryMatches)} / ${formatCount(metrics.cacheHits)} surnames` : "Not recorded for this earlier run"}</dd></div><div><dt className="text-muted-foreground">Researching / waiting to retry</dt><dd className="mt-1 font-medium">{metrics.inFlight} / {metrics.waitingRetry} surnames</dd></div><div><dt className="text-muted-foreground">Flagged for review / corrected</dt><dd className="mt-1 font-medium">{formatCount(metrics.flagged ?? 0)} / {formatCount(metrics.corrected ?? 0)} surnames</dd></div><div><dt className="text-muted-foreground">Average successful lookup</dt><dd className="mt-1 font-medium">{metrics.avgLookupMs === null ? "No timing available yet" : `${(metrics.avgLookupMs / 1000).toFixed(1)} seconds`}</dd></div></dl><p className="mt-3 text-xs leading-relaxed text-muted-foreground">Repeated surnames are researched together. The names covering more contacts go first.</p></details>}
               {activeRun && metrics?.providerCooldownUntil && <p role="status" className="mt-4 rounded-xl bg-muted/50 p-3 text-sm">The research service is limiting requests. New lookups will wait until after {formatTime(metrics.providerCooldownUntil)}; your progress is saved.</p>}
               {activeRun && metrics && metrics.waitingRetry > 0 && !metrics.providerCooldownUntil && <p role="status" className="mt-3 text-xs text-muted-foreground">{metrics.waitingRetry} surname(s) are waiting for another attempt{metrics.nextRetryAt ? ` after ${formatTime(metrics.nextRetryAt)}` : ""}. Other available work continues.</p>}
               {(run.last_error || run.stalled || results.unavailablePackageCount > 0) && <div role="status" className="mt-4 space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 text-sm leading-relaxed"><div className="flex items-center gap-2 font-medium"><AlertCircle aria-hidden="true" className="h-4 w-4 shrink-0" />Attention needed</div>{run.last_error && <p>{run.last_error}</p>}{run.stalled && <p>No progress has been saved for five minutes. Restart to recover the remaining work.</p>}{results.unavailablePackageCount > 0 && <p>{results.unavailablePackageCount} package(s) are no longer eligible. Their saved results remain visible for reference but are excluded from new exports.</p>}</div>}
               {(run.status === "paused" || run.stalled) && <div className="mt-4 flex flex-col gap-3 rounded-xl border p-4 sm:flex-row sm:items-end sm:justify-between"><div className="space-y-2"><label htmlFor="resume-lookup-limit" className="text-sm font-medium">Total lookup allowance for this run</label><Input id="resume-lookup-limit" className="w-32" type="number" min={Math.max(1, run.lookup_count)} max={1000} disabled={busy} value={resumeLimit} onChange={e => setResumeLimit(Number(e.target.value))} /><p className="text-xs text-muted-foreground">Includes {run.lookup_count} previous calls. Raise it if the lookup limit was reached.</p></div><Button disabled={busy || results.unavailablePackageCount > 0 || !Number.isInteger(resumeLimit) || resumeLimit < Math.max(1, run.lookup_count) || resumeLimit > 1000} onClick={() => action({ action: "resume", lookupLimit: resumeLimit })}><Play aria-hidden="true" className="mr-2 h-4 w-4" />{run.stalled ? "Restart stalled run" : "Resume screening"}</Button></div>}
             </CardContent></Card>
-            <Card><CardHeader className="space-y-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><CardTitle className="text-lg">Review results</CardTitle><p role="status" className="mt-1 text-xs text-muted-foreground">{busy ? "Saving changes…" : "Change any suggestion below. Your decisions are saved automatically."}</p></div><span className="text-xs text-muted-foreground">{lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Updating…"}</span></div>
+            <Card><CardHeader className="space-y-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><CardTitle className="text-lg">Review results</CardTitle><p role="status" className="mt-1 text-xs text-muted-foreground">{busy ? "Saving changes…" : "Change any suggestion below. Your decisions are saved automatically."}</p>{corrections && corrections.total > 0 && <p className="mt-1 text-xs text-muted-foreground">Research mistakes reported in this workspace: {formatCount(corrections.total)} ({formatCount(corrections.last30Days)} in the last 30 days).</p>}</div><span className="text-xs text-muted-foreground">{lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Updating…"}</span></div>
               <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap" aria-label="Filter screening results">{["all", "keep", "review", "low_priority"].map(value => <Button key={value} size="sm" variant={filter === value ? "default" : "outline"} aria-pressed={filter === value} disabled={busy || resultsPending} onClick={() => { if (filter !== value) changeResults(value) }} className="justify-between gap-3">{value === "all" ? "All contacts" : labels[value as ScreeningDecision]}<span className="tabular-nums opacity-80">{formatCount(value === "all" ? run.contact_count : results.counts[value as ScreeningDecision] ?? 0)}</span></Button>)}</div>
             </CardHeader><CardContent className="space-y-4">
               {resultsError ? <div role="alert" className="rounded-xl border border-destructive/30 p-5 text-sm"><p>Results could not be refreshed: {resultsError}</p><Button variant="outline" className="mt-3" onClick={() => void refreshResults().catch(() => {})}>Retry loading results</Button></div> : resultsPending ? <div role="status" className="flex min-h-48 items-center justify-center gap-2 text-sm text-muted-foreground"><Loader2 aria-hidden="true" className="h-4 w-4 animate-spin motion-reduce:animate-none" />Loading results…</div> : <>
-                <div className="hidden overflow-x-auto rounded-xl border md:block"><table className="w-full text-left text-sm"><caption className="sr-only">Screening results and editable admin decisions</caption><thead className="bg-muted/50 text-xs text-muted-foreground"><tr><th scope="col" className="p-4 font-medium">Contact / package</th><th scope="col" className="p-4 font-medium">Decision</th><th scope="col" className="min-w-64 p-4 font-medium">Evidence</th><th scope="col" className="min-w-40 p-4 font-medium">Your review</th></tr></thead><tbody>{results.items.map(item => <tr key={item.id} className="border-t align-top"><td className="p-4"><p className="font-medium">{item.contact.firstName} {item.contact.lastName}</p><p className="mt-1 text-xs text-muted-foreground">{item.contact.city} {item.contact.zipcode}</p><p className="mt-2 text-xs text-muted-foreground">{item.package_name} · row {item.source_row}</p></td><td className="p-4"><Decision item={item} /></td><td className="p-4"><Evidence item={item} /></td><td className="p-4">{reviewSelect(item)}</td></tr>)}</tbody></table></div>
-                <div className="space-y-3 md:hidden">{results.items.map(item => <article key={item.id} className="space-y-4 rounded-xl border p-4"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><h3 className="break-words text-sm font-semibold">{item.contact.firstName} {item.contact.lastName}</h3><p className="mt-1 text-xs text-muted-foreground">{item.contact.city} {item.contact.zipcode}</p><p className="mt-1 text-xs text-muted-foreground">{item.package_name} · row {item.source_row}</p></div><Decision item={item} /></div><Evidence item={item} /><div className="space-y-1.5"><p className="text-xs font-medium">Your review</p>{reviewSelect(item)}</div></article>)}</div>
+                <div className="hidden overflow-x-auto rounded-xl border md:block"><table className="w-full text-left text-sm"><caption className="sr-only">Screening results and editable admin decisions</caption><thead className="bg-muted/50 text-xs text-muted-foreground"><tr><th scope="col" className="p-4 font-medium">Contact / package</th><th scope="col" className="p-4 font-medium">Decision</th><th scope="col" className="min-w-64 p-4 font-medium">Evidence</th><th scope="col" className="min-w-40 p-4 font-medium">Your review</th></tr></thead><tbody>{results.items.map(item => <tr key={item.id} className="border-t align-top"><td className="p-4"><p className="font-medium">{item.contact.firstName} {item.contact.lastName}</p><p className="mt-1 text-xs text-muted-foreground">{item.contact.city} {item.contact.zipcode}</p><p className="mt-2 text-xs text-muted-foreground">{item.package_name} · row {item.source_row}</p></td><td className="p-4"><Decision item={item} /></td><td className="p-4"><Evidence item={item} /></td><td className="space-y-3 p-4">{reviewSelect(item)}<CorrectionControl item={item} busy={busy} onCorrect={country => action({ action: "correct", surname: item.surname, country })} /></td></tr>)}</tbody></table></div>
+                <div className="space-y-3 md:hidden">{results.items.map(item => <article key={item.id} className="space-y-4 rounded-xl border p-4"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><h3 className="break-words text-sm font-semibold">{item.contact.firstName} {item.contact.lastName}</h3><p className="mt-1 text-xs text-muted-foreground">{item.contact.city} {item.contact.zipcode}</p><p className="mt-1 text-xs text-muted-foreground">{item.package_name} · row {item.source_row}</p></div><Decision item={item} /></div><Evidence item={item} /><div className="space-y-1.5"><p className="text-xs font-medium">Your review</p>{reviewSelect(item)}<CorrectionControl item={item} busy={busy} onCorrect={country => action({ action: "correct", surname: item.surname, country })} /></div></article>)}</div>
                 {!results.items.length && <div className="rounded-xl border border-dashed px-4 py-12 text-center"><CheckCircle2 aria-hidden="true" className="mx-auto mb-3 h-7 w-7 text-muted-foreground" /><p className="text-sm font-medium">No contacts in this view</p><p className="mt-1 text-xs text-muted-foreground">Choose another filter to see the rest of the run.</p></div>}
               </>}
               <nav aria-label="Results pages" className="flex flex-wrap items-center justify-between gap-3 border-t pt-4"><Button size="sm" variant="outline" disabled={busy || resultsPending || page <= 1} onClick={() => changeResults(filter, page - 1)}><ChevronLeft aria-hidden="true" className="mr-1 h-4 w-4" />Previous</Button><span className="text-xs tabular-nums text-muted-foreground">Page {page} of {pageCount} · {formatCount(filteredCount)} contacts</span><Button size="sm" variant="outline" disabled={busy || resultsPending || page >= pageCount} onClick={() => changeResults(filter, page + 1)}>Next<ChevronRight aria-hidden="true" className="ml-1 h-4 w-4" /></Button></nav>

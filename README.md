@@ -84,6 +84,15 @@ passes. Failed surnames stay in Review. Each run reports per-surname timings and
 dictionary matches, cache hits, researched, failed and retrying surnames. This cap
 applies to automated screening; manual Luna lookups are separate.
 
+Two automatic checks send doubtful research to Review instead of trusting it: **Only one
+source** (research never lowers a contact to Low priority on fewer than two sources) and
+**Mixed evidence** (a target country that is weaker than a non-target origin). Admins can mark
+any researched result as wrong and set the correct country, or mark it unclear. The
+correction applies to every contact with that surname in the run and to later screenings in
+the same workspace, without changing anyone's row decisions. A platform owner's correction is
+also saved as reviewed research for every workspace. Each correction is audited, and the
+workspace's count of reported mistakes is shown with the results.
+
 Pause, resume and cancel are available. In-flight calls may finish after pause/cancel.
 If a run stalls for five minutes, the admin can restart it from saved progress. Network
 failures cannot guarantee exactly-once provider billing; each new dispatch consumes a

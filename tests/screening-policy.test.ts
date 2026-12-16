@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest"
 import { countryKey, dictionaryMatches, safeCsvCell, screenSurname, screeningTargets } from "@/lib/screening-policy"
 
-const origin = (country: string) => ({ country, explanation: "Example surname evidence", sources: [{ title: "Example", url: "https://example.test/source" }] })
+const origin = (country: string, sources = 2) => ({ country, explanation: "Example surname evidence",
+  sources: Array.from({ length: sources }, (_, index) => ({ title: "Example", url: `https://example.test/source-${index}` })) })
 describe("surname screening policy", () => {
   it("keeps normalized dictionary surnames even when other evidence points outside the target countries", () => {
     expect(screenSurname({ surname: "Dupré", dictionary: new Set(["dupre"]), targets: ["France"], evidence: { kind: "origin", origins: [origin("Germany")] } }).decision).toBe("keep")
@@ -9,9 +10,25 @@ describe("surname screening policy", () => {
     expect(dictionaryMatches("D’Angelo", new Set(["d'angelo"]))).toBe(true)
     expect(dictionaryMatches("Martin-Smith", new Set(["martin"]))).toBe(false)
   })
-  it("keeps a supported target association even when it is not the first reported country", () => {
-    expect(screenSurname({ surname: "Example", dictionary: new Set(), targets: ["Côte d’Ivoire"], evidence: { kind: "origin", origins: [origin("Germany"), origin("Ivory Coast")] } }).decision).toBe("keep")
+  it("sends mixed evidence to review when a target association is weaker than the strongest origin", () => {
+    const mixed = screenSurname({ surname: "Example", dictionary: new Set(), targets: ["Côte d’Ivoire"], evidence: { kind: "origin", origins: [origin("Germany"), origin("Ivory Coast")] } })
+    expect(mixed).toMatchObject({ decision: "review", flag: "mixed_evidence" })
+    expect(mixed.reason).toContain("Germany")
+    expect(screenSurname({ surname: "Example", dictionary: new Set(), targets: ["Côte d’Ivoire"], evidence: { kind: "origin", origins: [origin("Ivory Coast"), origin("Germany")] } }))
+      .toMatchObject({ decision: "keep", flag: null })
     expect(countryKey("DR Congo")).toBe(countryKey("Democratic Republic of the Congo"))
+  })
+  it("never lowers priority on a single source", () => {
+    expect(screenSurname({ surname: "Example", dictionary: new Set(), targets: ["Burkina Faso"], evidence: { kind: "origin", origins: [origin("India", 1)] } }))
+      .toMatchObject({ decision: "review", flag: "thin_evidence" })
+    expect(screenSurname({ surname: "Example", dictionary: new Set(), targets: ["Burkina Faso"], evidence: { kind: "origin", origins: [origin("India", 0)] } }).reason).toContain("No source")
+    // A single source is still enough to keep a target association.
+    expect(screenSurname({ surname: "Example", dictionary: new Set(), targets: ["France"], evidence: { kind: "origin", origins: [origin("France", 1)] } }).decision).toBe("keep")
+  })
+  it("trusts reviewed associations without the source rules", () => {
+    expect(screenSurname({ surname: "Example", dictionary: new Set(), targets: ["France"], evidence: { kind: "manual", origins: [origin("Germany", 0)] } }))
+      .toMatchObject({ decision: "low_priority", flag: null })
+    expect(screenSurname({ surname: "Example", dictionary: new Set(), targets: ["France"], evidence: { kind: "manual", origins: [origin("Germany", 0), origin("France", 0)] } }).decision).toBe("keep")
   })
   it("keeps absent and inconclusive research in review rather than manufacturing a zero percentage", () => {
     for (const surname of ["", "Example"]) expect(screenSurname({ surname, dictionary: new Set(), targets: ["France"] }).decision).toBe("review")

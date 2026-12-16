@@ -21,7 +21,8 @@ vi.mock("@/lib/screening-dispatch", () => ({ dispatchScreeningRun: state.dispatc
 const query = (sql: string, args?: unknown[]) => state.db.query(sql, args)
 const context = (id: string) => ({ params: { slug: "central-french-alexandria", id } })
 const contact = (surname: string) => ({ firstName: "Example", lastName: surname, address: "1 Test Street", city: "Example", zipcode: "12345", phone: "555" })
-const origin = (country = "France") => ({ country, explanation: "Test fixture, not a real surname claim", sources: [{ title: "Example source", url: "https://example.test/source" }] })
+const origin = (country = "France", sources = 2) => ({ country, explanation: "Test fixture, not a real surname claim",
+  sources: Array.from({ length: sources }, (_, index) => ({ title: "Example source", url: `https://example.test/source-${index}` })) })
 async function create(contacts = [contact("Testunmappedalpha"), contact("Testunmappedalpha"), contact("Dupont")], options: Record<string, unknown> = {}) {
   const { createScreeningRun } = await import("@/lib/screening-jobs")
   await query(`UPDATE contact_packages SET contacts=$1,contact_count=$2 WHERE id=1`, [JSON.stringify(contacts), contacts.length])
@@ -65,6 +66,7 @@ beforeEach(async () => {
   await query("UPDATE screening_provider_state SET cooldown_until=NULL,last_rate_limited_at=NULL")
   delete process.env.SCREENING_GLOBAL_CONCURRENCY
   await query("DELETE FROM platform_surname_origin_cache")
+  await query("DELETE FROM screening_surname_corrections")
   await query("DELETE FROM submissions")
   await query("DELETE FROM audit_events")
   await query("UPDATE zt_segments SET owner='',owner_user_id=NULL,status='Not started'")
@@ -338,6 +340,65 @@ describe("admin screening with PostgreSQL", () => {
     await work(run.id)
     expect(state.research).toHaveBeenCalledWith("testunmappedalpha", "test-only", 8, "openai/gpt-6-luna")
     expect((await query("SELECT research_model FROM screening_surname_evidence WHERE surname='testunmappedalpha'")).rows[0].research_model).toBe("openai/gpt-6-luna")
+  })
+  it("flags single-source research for review instead of lowering priority", async () => {
+    state.research.mockResolvedValue([origin("India", 1)])
+    const run = await create()
+    await work(run.id)
+    expect((await query("SELECT decision,flag FROM screening_tasks WHERE run_id=$1 AND surname='testunmappedalpha'", [run.id])).rows[0]).toEqual({ decision: "review", flag: "thin_evidence" })
+    const { listScreeningRuns } = await import("@/lib/screening-jobs")
+    expect((await listScreeningRuns(1, run.id))[0].metrics).toMatchObject({ flagged: 1, corrected: 0 })
+  })
+  it("corrects a surname for the whole run, reuses it in later workspace runs and keeps row decisions", async () => {
+    state.research.mockResolvedValue([origin("India", 1)])
+    const run = await create([contact("Testunmappedalpha"), contact("Testunmappedalpha"), contact("Testunmappedbeta")])
+    await work(run.id)
+    const row = (await query("SELECT id FROM screening_items WHERE run_id=$1 AND surname='testunmappedalpha' ORDER BY id LIMIT 1", [run.id])).rows[0]
+    await query("UPDATE screening_items SET override_decision='low_priority' WHERE id=$1", [row.id])
+    const { GET, PATCH } = await import("@/app/api/c/[slug]/admin/screening/[id]/route")
+    const correct = (body: object) => PATCH(request("https://search.example/api/run", "PATCH", { action: "correct", ...body }), context(run.id))
+    expect((await correct({ surname: "Testunmappedalpha", country: "" })).status).toBe(400)
+    expect((await correct({ surname: "Notinthisrun", country: "France" })).status).toBe(404)
+    const ok = await correct({ surname: "Testunmappedalpha", country: "France" })
+    expect(ok.status).toBe(200)
+    const items = (await (await GET(request("https://search.example/api/run"), context(run.id))).json()).items.filter((item: any) => item.surname === "testunmappedalpha")
+    expect(items.map((item: any) => item.decision).sort()).toEqual(["keep", "low_priority"]) // the admin's row decision is kept
+    expect(items[0]).toMatchObject({ flag: null, resolution: "manual_cache" })
+    expect(items[0].corrected_at).not.toBeNull()
+    // Workspace admins do not change research shared with other workspaces.
+    expect((await query("SELECT count(*)::int count FROM platform_surname_origin_cache")).rows[0].count).toBe(0)
+    const audit = (await query("SELECT metadata FROM audit_events WHERE action='screening.correct'")).rows[0].metadata
+    expect(audit).toMatchObject({ surname: "testunmappedalpha", country: "France", previousDecision: "review", previousFlag: "thin_evidence", previousCountries: ["India"], sharedPlatformWide: false })
+    state.research.mockClear()
+    const later = await create([contact("Testunmappedalpha")])
+    expect(later.status).toBe("completed")
+    expect(state.research).not.toHaveBeenCalled()
+    expect((await query("SELECT decision,evidence_kind FROM screening_tasks WHERE run_id=$1", [later.id])).rows[0]).toEqual({ decision: "keep", evidence_kind: "correction" })
+    // Another workspace does not see this workspace's correction.
+    expect((await query("SELECT count(*)::int count FROM screening_surname_corrections WHERE congregation_id=2")).rows[0].count).toBe(0)
+    const { GET: list } = await import("@/app/api/c/[slug]/admin/screening/route")
+    expect((await (await list(request("https://search.example/api/runs"), context(randomUUID()))).json()).corrections).toEqual({ total: 1, last30Days: 1 })
+  })
+  it("can mark a surname unclear and refuses corrections while research or for dictionary matches", async () => {
+    const run = await create()
+    const { PATCH } = await import("@/app/api/c/[slug]/admin/screening/[id]/route")
+    const correct = (body: object) => PATCH(request("https://search.example/api/run", "PATCH", { action: "correct", ...body }), context(run.id))
+    expect((await correct({ surname: "testunmappedalpha", country: "France" })).status).toBe(409) // still pending
+    expect((await correct({ surname: "dupont", country: "Germany" })).status).toBe(409) // dictionary match
+    await work(run.id)
+    expect((await correct({ surname: "testunmappedalpha", country: null })).status).toBe(200)
+    const task = (await query("SELECT decision,reason FROM screening_tasks WHERE run_id=$1 AND surname='testunmappedalpha'", [run.id])).rows[0]
+    expect(task.decision).toBe("review"); expect(task.reason).toContain("unclear")
+  })
+  it("shares a platform owner's correction with every workspace", async () => {
+    const run = await create()
+    await work(run.id)
+    const auth = await import("@/lib/auth")
+    const spy = vi.spyOn(auth, "requireCongregationAdmin").mockResolvedValue({ user: { id: 1, isPlatformAdmin: true }, congregation: { id: 1 }, membership: { role: "admin" } } as any)
+    const { PATCH } = await import("@/app/api/c/[slug]/admin/screening/[id]/route")
+    expect((await PATCH(request("https://search.example/api/run", "PATCH", { action: "correct", surname: "testunmappedalpha", country: "Haiti" }), context(run.id))).status).toBe(200)
+    spy.mockRestore()
+    expect((await query("SELECT origins->0->>'country' country,reviewed_at IS NOT NULL reviewed FROM platform_surname_origin_cache WHERE surname='testunmappedalpha'")).rows[0]).toEqual({ country: "Haiti", reviewed: true })
   })
   it("rejects cross-origin state changes before creating or controlling a run", async () => {
     const { POST } = await import("@/app/api/c/[slug]/admin/screening/route")

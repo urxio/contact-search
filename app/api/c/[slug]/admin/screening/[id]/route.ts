@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server"
 import { requireCongregationAdmin, validateMutationOrigin } from "@/lib/auth"
 import type { PoolClient } from "pg"
 import { pool } from "@/lib/db"
-import { listScreeningRuns, validRunId } from "@/lib/screening-jobs"
+import { evidenceVerdict, listScreeningRuns, validRunId } from "@/lib/screening-jobs"
+import { normalizeSurname, validSurname } from "@/lib/surname-countries"
 import { safeCsvCell } from "@/lib/screening-policy"
 import { dispatchScreeningRun } from "@/lib/screening-dispatch"
 import { eligibleScreeningPackageIds, SCREENING_PACKAGE_ELIGIBILITY, SCREENING_PACKAGE_JOINS, SCREENING_UNAVAILABLE_MESSAGE } from "@/lib/screening-packages"
@@ -12,7 +13,7 @@ type Context = { params: { slug: string; id: string } }
 const decisions = ["keep", "review", "low_priority"]
 const itemSelect = `SELECT i.id,i.package_id,i.package_name,i.source_row,i.contact,i.override_decision,
   i.surname,t.status,t.reason,t.origins,t.evidence_kind,
-  t.resolution,t.attempts,t.not_before,t.last_outcome,t.last_duration_ms,t.contact_count surname_contact_count,
+  t.resolution,t.flag,t.corrected_at,t.attempts,t.not_before,t.last_outcome,t.last_duration_ms,t.contact_count surname_contact_count,
   COALESCE(i.override_decision,t.decision) decision
   FROM screening_items i JOIN screening_tasks t ON t.run_id=i.run_id AND t.surname=i.surname`
 
@@ -74,6 +75,7 @@ export async function PATCH(req: NextRequest, { params }: Context) {
     const run = found.rows[0]
     if (!run) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Screening run not found." }, { status: 404 }) }
     let resumeGeneration: number | null = null
+    let auditMetadata: object = body.action === "review" ? { itemId: body.itemId, decision: body.decision } : { lookupLimit: body.lookupLimit }
     if (body.action === "pause" || body.action === "cancel") {
       if (["completed", "cancelled"].includes(run.status)) { await client.query("ROLLBACK"); return NextResponse.json({ error: "This run has already finished." }, { status: 409 }) }
       await client.query(`UPDATE screening_runs SET status=$3,updated_at=NOW() WHERE id=$1 AND congregation_id=$2`,
@@ -98,11 +100,42 @@ export async function PATCH(req: NextRequest, { params }: Context) {
       const changed = await client.query(`UPDATE screening_items SET override_decision=$4,reviewed_by_user_id=$5,reviewed_at=NOW()
         WHERE id=$1 AND run_id=$2 AND congregation_id=$3 RETURNING id`, [itemId,params.id,auth.congregation.id,body.decision,auth.user.id])
       if (!changed.rows.length) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Result not found." }, { status: 404 }) }
+    } else if (body.action === "correct") {
+      // Corrects the research for one surname: every contact with it in this run, later
+      // screenings in this workspace and, for platform owners, every workspace.
+      const surname = normalizeSurname(body.surname)
+      const country = body.country === null ? null : typeof body.country === "string" ? body.country.trim().replace(/\s+/g, " ") : undefined
+      if (!validSurname(surname) || country === undefined || (country !== null && (!country || country.length > 80 || /[\u0000-\u001f\u007f-\u009f]/.test(country)))) {
+        await client.query("ROLLBACK"); return NextResponse.json({ error: "Choose a surname and a country, or mark the origin as unclear." }, { status: 400 })
+      }
+      const found = await client.query(`SELECT status,decision,flag,origins,resolution FROM screening_tasks WHERE run_id=$1 AND surname=$2 FOR UPDATE`, [params.id, surname])
+      const task = found.rows[0]
+      if (!task) { await client.query("ROLLBACK"); return NextResponse.json({ error: "Result not found." }, { status: 404 }) }
+      if (task.status !== "done") { await client.query("ROLLBACK"); return NextResponse.json({ error: "Wait until research for this surname finishes, then correct it." }, { status: 409 }) }
+      if (task.resolution === "dictionary") { await client.query("ROLLBACK"); return NextResponse.json({ error: "This surname matches the French dictionary. Change the dictionary to correct it." }, { status: 409 }) }
+      const origins = country ? [{ country, explanation: "Corrected by an administrator after manual review.", sources: [] }] : []
+      const verdict = evidenceVerdict(surname, run.target_countries, "correction", origins)
+      await client.query(`UPDATE screening_tasks SET decision=$3,reason=$4,origins=$5::jsonb,evidence_kind='correction',resolution='manual_cache',
+        flag=NULL,corrected_at=NOW(),corrected_by_user_id=$6 WHERE run_id=$1 AND surname=$2`,
+        [params.id, surname, verdict.decision, verdict.reason, JSON.stringify(origins), auth.user.id])
+      await client.query(`INSERT INTO screening_surname_corrections(congregation_id,surname,origins,corrected_by_user_id)
+        VALUES($1,$2,$3::jsonb,$4) ON CONFLICT(congregation_id,surname) DO UPDATE
+        SET origins=EXCLUDED.origins,corrected_by_user_id=EXCLUDED.corrected_by_user_id,updated_at=NOW()`,
+        [auth.congregation.id, surname, JSON.stringify(origins), auth.user.id])
+      // Only platform owners may change the research every workspace shares.
+      const sharedPlatformWide = Boolean(auth.user.isPlatformAdmin && country)
+      if (sharedPlatformWide) {
+        await client.query(`INSERT INTO platform_surname_origin_cache(surname,origins,reviewed_at,reviewed_by_user_id) VALUES($1,$2::jsonb,NOW(),$3)
+          ON CONFLICT(surname) DO UPDATE SET origins=EXCLUDED.origins,updated_at=NOW(),reviewed_at=NOW(),reviewed_by_user_id=EXCLUDED.reviewed_by_user_id`,
+          [surname, JSON.stringify(origins), auth.user.id])
+      }
+      auditMetadata = { surname, country, sharedPlatformWide, previousDecision: task.decision, previousFlag: task.flag,
+        previousCountries: (task.origins ?? []).map((origin: { country: string }) => origin.country) }
     } else { await client.query("ROLLBACK"); return NextResponse.json({ error: "Unknown screening action." }, { status: 400 }) }
     // Audit the action in the same transaction as its state change.
     await client.query(`INSERT INTO audit_events(actor_user_id,congregation_id,action,target_type,target_id,metadata)
       VALUES($1,$2,$3,'screening_run',$4,$5::jsonb)`, [auth.user.id,auth.congregation.id,`screening.${body.action}`,params.id,
-      JSON.stringify(body.action === "review" ? { itemId: body.itemId, decision: body.decision } : { lookupLimit: body.lookupLimit })])
+      JSON.stringify(auditMetadata)])
     await client.query("COMMIT")
     if (resumeGeneration !== null) await dispatchScreeningRun(params.id, resumeGeneration)
     return NextResponse.json({ ok: true })

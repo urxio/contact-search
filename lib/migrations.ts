@@ -412,6 +412,22 @@ const migrations: Migration[] = [{
     await client.query(`ALTER TABLE screening_runs ADD COLUMN research_model TEXT NOT NULL DEFAULT 'openai/gpt-6-luna'`)
     await client.query(`ALTER TABLE screening_surname_evidence ADD COLUMN research_model TEXT`)
   }
+},{
+  version:28,name:"screening evidence flags and admin corrections",async run(client){
+    await client.query(`ALTER TABLE screening_tasks
+      ADD COLUMN flag TEXT CHECK(flag IN ('thin_evidence','mixed_evidence')),
+      ADD COLUMN corrected_at TIMESTAMPTZ,
+      ADD COLUMN corrected_by_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL`)
+    // A workspace's own surname corrections, reused by its later screenings.
+    await client.query(`CREATE TABLE screening_surname_corrections (
+      congregation_id BIGINT NOT NULL REFERENCES congregations(id) ON DELETE CASCADE,
+      surname TEXT NOT NULL CHECK(length(surname) BETWEEN 1 AND 120),
+      origins JSONB NOT NULL CHECK(jsonb_typeof(origins)='array'),
+      corrected_by_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY(congregation_id,surname)
+    )`)
+  }
 }]
 
 const LATEST_MIGRATION_VERSION = migrations[migrations.length - 1].version
