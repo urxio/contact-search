@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest"
 import { classifyResearchFailure, screeningGlobalConcurrency } from "@/lib/screening-failures"
-import { parseRetryAfter, SurnameResearchHttpError } from "@/lib/surname-research"
+import { originResearchRequest, parseRetryAfter, SurnameResearchHttpError } from "@/lib/surname-research"
 
 describe("screening provider failure classification", () => {
   afterEach(() => { delete process.env.SCREENING_GLOBAL_CONCURRENCY })
@@ -28,6 +28,12 @@ describe("screening provider failure classification", () => {
     expect(parseRetryAfter(new Date(Date.UTC(2026, 0, 1, 0, 0, 30)).toUTCString(), Date.UTC(2026, 0, 1))).toBe(30)
     expect(parseRetryAfter("soon")).toBeNull()
     expect(parseRetryAfter(null)).toBeNull()
+  })
+  it("researches with Luna using Parallel fast web search and sends only the surname", () => {
+    const body = originResearchRequest("example", 8)
+    expect(body.model).toBe("openai/gpt-6-luna")
+    expect(body.tools[0].parameters).toMatchObject({ engine: "parallel", mode: "fast", max_uses: 2 })
+    expect(body.input).toBe(JSON.stringify({ surname: "example" }))
   })
   it("bounds the shared concurrency setting", () => {
     expect(screeningGlobalConcurrency()).toBe(3)

@@ -23,8 +23,10 @@ export function originResearchRequest(surname: string, limit = 2, model = DEFAUL
   return {
     model,
     reasoning: { effort: "low" },
+    // Parallel "fast" matched Exa's accuracy in an 80-surname comparison at about a fifth
+    // of the cost per lookup. Use the global openrouter.ai endpoint: regional ones reject it.
     tools: [{ type: "openrouter:web_search", parameters: {
-      engine: "exa", max_results: 5, max_uses: 2, max_characters: 3000,
+      engine: "parallel", mode: "fast", max_results: 5, max_uses: 2, max_characters: 3000,
     } }],
     tool_choice: "required",
     max_tool_calls: 3,
