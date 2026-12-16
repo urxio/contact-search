@@ -8,6 +8,13 @@ export interface BaseContact {
   phone: string
 }
 
+// Frozen label from an automated screening, attached when a released package is opened.
+export interface ContactScreening {
+  decision: "keep" | "review" | "low_priority"
+  reason: string
+  origins: { country: string; sources: { url: string; title: string }[] }[]
+}
+
 export interface EnhancedContact extends BaseContact {
   id: string
   status: "Not checked" | "Potentially French" | "Not French" | "Duplicate" | "Detected"
@@ -24,4 +31,5 @@ export interface EnhancedContact extends BaseContact {
   frenchNameMatched?: boolean
   nameFeedback?: "french" | "not-french"
   bookmarked?: boolean
+  screening?: ContactScreening
 }

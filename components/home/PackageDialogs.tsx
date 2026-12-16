@@ -1,7 +1,7 @@
 "use client"
 
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react"
-import { Archive, Check, ChevronDown, ChevronRight, FileSpreadsheet, MoreHorizontal, Search, UserRound, UsersRound } from "lucide-react"
+import { Archive, Check, ChevronDown, ChevronRight, FileSpreadsheet, MoreHorizontal, Search, Sparkles, UserRound, UsersRound } from "lucide-react"
 import { toast } from "sonner"
 
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
@@ -48,6 +48,7 @@ type PackageRow = {
   can_open?: boolean
   canAssign?: boolean
   hasSavedProgress?: boolean
+  screening?: { counts: { keep: number; review: number; low_priority: number }; releasedAt: string } | null
   updatedAt?: string | Date
   updated_at?: string | Date
   isMine?: boolean
@@ -121,6 +122,21 @@ const PILL_SUCCESS = "bg-green-100 text-green-800 dark:bg-green-900/40 dark:text
 const PILL_WARNING = "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"
 const PILL_ACCENT = "bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300"
 const PILL_NEUTRAL = "border bg-muted/40 text-muted-foreground"
+
+// Share of Keep / Review / Low priority rows in a screened package, with the exact counts.
+function ScreeningMix({ counts }: { counts: { keep: number; review: number; low_priority: number } }) {
+  const total = Math.max(1, counts.keep + counts.review + counts.low_priority)
+  return (
+    <div className="mt-1.5 max-w-xs">
+      <div className="flex h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+        <div className="bg-emerald-500" style={{ width: `${(counts.keep / total) * 100}%` }} />
+        <div className="bg-amber-400" style={{ width: `${(counts.review / total) * 100}%` }} />
+        <div className="bg-slate-300 dark:bg-slate-600" style={{ width: `${(counts.low_priority / total) * 100}%` }} />
+      </div>
+      <p className="mt-1 text-[11px] text-muted-foreground">{counts.keep.toLocaleString()} Keep · {counts.review.toLocaleString()} Review · {counts.low_priority.toLocaleString()} Low priority</p>
+    </div>
+  )
+}
 
 type ExcelFilter = { id: string; label: string; test: (row: PackageRow) => boolean }
 
@@ -289,6 +305,7 @@ export function PackageDialogs({
     { id: "available", label: "Available", test: (row) => row.state === "available" },
     { id: "in_progress", label: "In progress", test: (row) => row.state === "in_progress" },
     { id: "assigned", label: "Assigned", test: (row) => row.state === "assigned" },
+    { id: "screened", label: "Screened", test: (row) => Boolean(row.screening) },
   ], [])
   const libraryFilters = useMemo<ExcelFilter[]>(() => [
     { id: "all", label: "All", test: () => true },
@@ -297,6 +314,7 @@ export function PackageDialogs({
     { id: "in_progress", label: "In progress", test: (row) => row.state === "in_progress" },
     { id: "private", label: "Private", test: (row) => row.visibility === "private" },
     { id: "shared", label: "Shared", test: (row) => row.visibility === "shared" },
+    { id: "screened", label: "Screened", test: (row) => Boolean(row.screening) },
   ], [])
   const packageToOpenIsClaim = Boolean(packageToOpen && isClaimableByViewer(packageToOpen))
 
@@ -580,8 +598,9 @@ export function PackageDialogs({
           <p className="max-w-full break-words text-sm font-semibold [overflow-wrap:anywhere] sm:truncate" title={row.name}>{row.name}</p>
           <p className="mt-0.5 text-xs font-normal text-muted-foreground">ZIP {row.segment?.zipcode ?? row.zipcode} · pages {pageStartValue}–{pageEndValue} · {contactCount.toLocaleString()} contacts{updatedLabel ? ` · ${updatedLabel}` : ""}</p>
           <p className="mt-0.5 truncate text-xs font-normal text-muted-foreground">{assignedOwner ? `Assigned to ${assignedOwner}` : `Uploaded by ${uploader}`}</p>
+          {row.screening ? <ScreeningMix counts={row.screening.counts} /> : null}
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0">{row.visibility === "private" || !isOwnExcel(row) ? <span className={`${PILL} ${PILL_NEUTRAL}`}>{row.visibility === "private" ? "Private" : "Shared"}</span> : null}{isAssignedToViewer ? <span className={`${PILL} ${PILL_ACCENT}`}>Assigned to you</span> : null}<span className={`${PILL} capitalize ${row.state === "available" ? PILL_SUCCESS : row.state === "in_progress" ? PILL_WARNING : row.state === "assigned" ? PILL_ACCENT : PILL_NEUTRAL}`}>{packageStatus}</span></div>
+        <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0">{row.screening ? <span className={`${PILL} inline-flex items-center gap-1 bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-300`}><Sparkles className="h-3 w-3" aria-hidden="true" />Screened</span> : null}{row.visibility === "private" || !isOwnExcel(row) ? <span className={`${PILL} ${PILL_NEUTRAL}`}>{row.visibility === "private" ? "Private" : "Shared"}</span> : null}{isAssignedToViewer ? <span className={`${PILL} ${PILL_ACCENT}`}>Assigned to you</span> : null}<span className={`${PILL} capitalize ${row.state === "available" ? PILL_SUCCESS : row.state === "in_progress" ? PILL_WARNING : row.state === "assigned" ? PILL_ACCENT : PILL_NEUTRAL}`}>{packageStatus}</span></div>
         <div className="flex items-center gap-2 sm:shrink-0 sm:justify-end">
           {!assignedToAnotherMember ? <Button className="h-10 flex-1 rounded-lg px-4 sm:h-9 sm:flex-none" disabled={!canOpen || busy} onClick={() => { onBrowseOpenChange(false); setPackageToOpen(row) }}>{openLabel}</Button> : null}
           {canManage ? <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-9 w-9 rounded-lg" aria-label={`Manage ${row.name}`}><MoreHorizontal aria-hidden="true" /></Button></DropdownMenuTrigger><DropdownMenuContent align="end" className="w-56 rounded-xl p-2"><DropdownMenuItem className="min-h-11 rounded-lg" onSelect={() => { onBrowseOpenChange(false); setEditingPackage(row); setEditName(row.name); setEditVisibility(row.visibility) }}>Edit details</DropdownMenuItem>{row.canAssign ? <DropdownMenuItem className="min-h-11 rounded-lg" onSelect={() => beginAssign(row)}>Assign or reassign member</DropdownMenuItem> : null}{row.state !== "available" ? <DropdownMenuItem className="min-h-11 rounded-lg" onSelect={() => packageAction(row, "release")}>Unassign & make available</DropdownMenuItem> : null}<DropdownMenuSeparator /><DropdownMenuItem className="min-h-11 rounded-lg text-destructive focus:text-destructive" onSelect={() => { onBrowseOpenChange(false); setPackageToDelete(row) }}>Delete Excel</DropdownMenuItem></DropdownMenuContent></DropdownMenu> : null}

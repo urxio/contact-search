@@ -101,6 +101,19 @@ dictionary does not match yet. A platform owner's review or a correction outrank
 Nothing is added automatically; each suggestion is added or dismissed by a platform owner, and
 both are audited.
 
+**Release for claiming** (below the results) hands screened packages to members. A platform
+owner picks packages that nobody has opened yet and either leaves them open to claim or assigns
+them to a member. Release freezes each row's final label (your Keep/Review choices included),
+reason and up to two sources per country onto the package and makes it shared; later research or
+corrections do not change it, and releasing again updates a package nobody has opened. The claim
+list marks these packages **Screened** with their Keep/Review/Low priority counts. Opening one
+gives the usual search page with Forebears, Luna and TruePeopleSearch, plus Keep, Review, Low
+priority and All tabs (opening on Keep) that show how many rows in each still need a status, and
+each row's label and reason. Members can see every tab, including Low priority. Labels are only a
+surname clue; the member's status choice is what counts. Releasing is refused while a run is
+active, when a package is in progress or assigned elsewhere, or when its rows changed since the
+screening.
+
 Pause, resume and cancel are available. In-flight calls may finish after pause/cancel.
 If a run stalls for five minutes, the admin can restart it from saved progress. Network
 failures cannot guarantee exactly-once provider billing; each new dispatch consumes a

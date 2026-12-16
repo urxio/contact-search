@@ -54,7 +54,7 @@ export async function POST(req: NextRequest, { params }: Context) {
       const assignmentRevision = Number(row.assignment_revision ?? 0) + 1
       await client.query(`UPDATE contact_packages SET assignment_revision=$3 WHERE id=$1 AND congregation_id=$2`, [id,auth.congregation.id,assignmentRevision])
       const draft = await replaceDraft(client,{ userId:auth.user.id,congregationId:auth.congregation.id,contacts:row.contacts,
-        zipcode:row.zipcode,pageStart:Number(row.page_start),pageEnd:Number(row.page_end),expectedRevision:revision,draftSessionId:body.draftSessionId, packageId:id,assignmentRevision,savedProgress:row.saved_progress })
+        zipcode:row.zipcode,pageStart:Number(row.page_start),pageEnd:Number(row.page_end),expectedRevision:revision,draftSessionId:body.draftSessionId, packageId:id,assignmentRevision,savedProgress:row.saved_progress,screeningLabels:row.screening?.labels ?? null })
       await storePackageProgress(client,id,auth.congregation.id,draft)
       await insertPackageAudit(client,{actorUserId:auth.user.id,congregationId:auth.congregation.id,action:"contact_package.opened",packageId:id,
         metadata:{previousOwnerUserId:ownerUserId}})

@@ -437,6 +437,11 @@ const migrations: Migration[] = [{
     )`)
     await client.query(`CREATE INDEX screening_tasks_surname_idx ON screening_tasks(surname)`)
   }
+},{
+  version:30,name:"screening labels released with contact packages",async run(client){
+    // Frozen Keep/Review/Low priority labels, one per package row, plus their counts.
+    await client.query(`ALTER TABLE contact_packages ADD COLUMN screening JSONB`)
+  }
 }]
 
 const LATEST_MIGRATION_VERSION = migrations[migrations.length - 1].version

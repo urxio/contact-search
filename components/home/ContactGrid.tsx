@@ -13,6 +13,7 @@ import {
   Clock, StickyNote, AlertCircleIcon, Phone, MapPin, Globe, Copy, Search, Sparkles,
   CheckCircle2, XCircle, RefreshCw, CircleSlash, Bookmark,
 } from "lucide-react"
+import { ScreeningBadge, ScreeningReason } from "@/components/home/ScreeningView"
 import type { EnhancedContact, BaseContact } from "@/types/contact"
 import { areaColorClass } from "@/lib/area-colors"
 
@@ -207,6 +208,7 @@ const ContactGridCard = React.memo(function ContactGridCard({
               </span>
             )}
             <CardDescription className="mt-1">{contact.address}</CardDescription>
+            {contact.screening && <div className="mt-1.5"><ScreeningBadge screening={contact.screening} /></div>}
           </div>
           <Badge className={getStatusColor(contact.status)}>
             <div className="flex items-center gap-1">
@@ -320,6 +322,7 @@ const ContactGridCard = React.memo(function ContactGridCard({
 
       {contact.isExpanded && (
         <div className="p-4 bg-muted/30 border-t" onClick={(e) => e.stopPropagation()}>
+          <ScreeningReason screening={contact.screening} />
           <div className="grid grid-cols-1 gap-4">
             <div>
               <h3 className="text-sm font-medium mb-2">Contact Details</h3>

@@ -12,6 +12,7 @@ import {
   Clock, StickyNote, AlertCircleIcon, Phone, MapPin, Globe, Copy, Search, Sparkles,
   ChevronDown, ChevronRight, Bookmark,
 } from "lucide-react"
+import { ScreeningBadge, ScreeningReason } from "@/components/home/ScreeningView"
 import type { EnhancedContact, BaseContact } from "@/types/contact"
 import { areaColorClass } from "@/lib/area-colors"
 
@@ -262,6 +263,7 @@ const ContactTableRow = React.memo(function ContactTableRow({
               </Tooltip>
             )}
           </div>
+          {contact.screening && <div className="mt-1.5"><ScreeningBadge screening={contact.screening} /></div>}
           <div className="mt-2 flex flex-wrap gap-1.5 sm:hidden">
             <Button
               variant="outline" size="sm" disabled={!hasSurname}
@@ -389,6 +391,7 @@ const ContactTableRow = React.memo(function ContactTableRow({
         <TableRow className={`${rowColorClass} border-t-0`}>
           <TableCell colSpan={8} className="p-0">
             <div className="p-4 bg-background/50 rounded-b-lg shadow-inner">
+              <ScreeningReason screening={contact.screening} />
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <h3 className="text-sm font-medium mb-2">Contact Details</h3>

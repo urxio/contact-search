@@ -71,6 +71,7 @@ beforeEach(async () => {
   await query("DELETE FROM submissions")
   await query("DELETE FROM audit_events")
   await query("UPDATE zt_segments SET owner='',owner_user_id=NULL,status='Not started'")
+  await query("UPDATE contact_packages SET screening=NULL,saved_progress=NULL,visibility='private'")
   await query("UPDATE congregation_memberships SET status='active',role='admin' WHERE user_id=1")
 })
 
@@ -495,5 +496,67 @@ describe("admin screening with PostgreSQL", () => {
     expect((await PATCH(request("https://search.example/api/run", "PATCH", { action: "review", itemId: Number(item.id), decision: "keep" }), context(run.id))).status).toBe(200)
     response = await GET(request("https://search.example/api/run?download=csv"), context(run.id))
     expect(await response.text()).toContain("Testunmappedalpha")
+  })
+})
+
+describe("releasing screened packages for claiming", () => {
+  const releaseRoute = () => import("@/app/api/c/[slug]/admin/screening/[id]/release/route")
+  const release = async (runId: string, body: object) => (await releaseRoute()).POST(request("https://search.example/api/release", "POST", body), context(runId))
+  async function finishedRun() {
+    state.research.mockResolvedValue([origin("Germany", 2)])
+    const run = await create([contact("Dupont"), contact("Testunmappedalpha"), contact("Testunmappedbeta")])
+    await work(run.id)
+    return run
+  }
+  it("freezes final labels onto the package, opens it to claim, and gives each new draft row its label", async () => {
+    const run = await finishedRun()
+    const row = (await query("SELECT id FROM screening_items WHERE run_id=$1 AND source_row=3", [run.id])).rows[0]
+    await query("UPDATE screening_items SET override_decision='keep' WHERE id=$1", [row.id]) // your review wins
+    const response = await release(run.id, { packageIds: [1] })
+    expect(response.status).toBe(200)
+    const pkg = (await query("SELECT visibility,screening FROM contact_packages WHERE id=1")).rows[0]
+    expect(pkg.visibility).toBe("shared")
+    expect(pkg.screening.counts).toEqual({ keep: 2, review: 0, low_priority: 1 })
+    expect(pkg.screening.labels.map((label: any) => label.decision)).toEqual(["keep", "low_priority", "keep"])
+    expect(pkg.screening.labels[1].origins[0]).toMatchObject({ country: "Germany" })
+    expect((await query("SELECT owner_user_id,status FROM zt_segments WHERE congregation_id=1")).rows[0]).toEqual({ owner_user_id: null, status: "Not started" })
+    const { freshDraftContacts, PACKAGE_LIST_SELECT, serializePackage } = await import("@/lib/contact-packages")
+    const packageContacts = (await query("SELECT contacts FROM contact_packages WHERE id=1")).rows[0].contacts
+    expect(freshDraftContacts(packageContacts, pkg.screening.labels).map((c: any) => c.screening.decision)).toEqual(["keep", "low_priority", "keep"])
+    expect(freshDraftContacts(packageContacts, pkg.screening.labels.slice(1)).every((c: any) => !("screening" in c))).toBe(true)
+    const listed = serializePackage((await query(`${PACKAGE_LIST_SELECT} WHERE cp.id=1`)).rows[0], 3, false)
+    expect(listed.screening).toMatchObject({ counts: { keep: 2, review: 0, low_priority: 1 }, runId: run.id })
+    expect(listed.state).toBe("available")
+    // Later corrections do not change a released package.
+    await query("UPDATE screening_items SET override_decision='review' WHERE run_id=$1", [run.id])
+    expect((await query("SELECT screening->'counts'->>'keep' keep FROM contact_packages WHERE id=1")).rows[0].keep).toBe("2")
+  })
+  it("assigns a released package to a member and labels saved progress from an earlier claim", async () => {
+    await query("INSERT INTO congregation_memberships(user_id,congregation_id,role) VALUES(3,1,'member') ON CONFLICT DO NOTHING")
+    const run = await finishedRun()
+    await query(`UPDATE contact_packages SET saved_progress=$1::jsonb WHERE id=1`, [JSON.stringify({ contacts: [{ id: "a", notes: "kept" }, { id: "b" }, { id: "c" }] })])
+    expect((await release(run.id, { packageIds: [1], assignToUserId: 3 })).status).toBe(200)
+    expect((await query("SELECT owner_user_id,owner,status FROM zt_segments WHERE congregation_id=1")).rows[0]).toEqual({ owner_user_id: 3, owner: "Other Member", status: "Not started" })
+    const saved = (await query("SELECT saved_progress FROM contact_packages WHERE id=1")).rows[0].saved_progress
+    expect(saved.contacts[0]).toMatchObject({ id: "a", notes: "kept", screening: { decision: "keep" } })
+    const { packages } = await (await (await releaseRoute()).GET(request("https://search.example/api/release"), context(run.id))).json()
+    expect(packages[0]).toMatchObject({ id: 1, ownerUserId: 3, releasedFromThisRun: true })
+    await query("DELETE FROM congregation_memberships WHERE user_id=3 AND congregation_id=1")
+  })
+  it("refuses running screenings, changed packages, work in progress, unknown members and workspace admins", async () => {
+    const run = await finishedRun()
+    await query("UPDATE screening_runs SET status='running' WHERE id=$1", [run.id])
+    expect((await release(run.id, { packageIds: [1] })).status).toBe(409)
+    await query("UPDATE screening_runs SET status='completed' WHERE id=$1", [run.id])
+    expect((await release(run.id, { packageIds: [1], assignToUserId: 999 })).status).toBe(404)
+    expect((await release(run.id, { packageIds: [2] })).status).toBe(404) // another workspace's package
+    await query("UPDATE zt_segments SET owner='Other Member',owner_user_id=3,status='In progress' WHERE congregation_id=1")
+    expect((await release(run.id, { packageIds: [1] })).status).toBe(409)
+    await query("UPDATE zt_segments SET owner='',owner_user_id=NULL,status='Not started' WHERE congregation_id=1")
+    await query(`UPDATE contact_packages SET contacts=$1 WHERE id=1`, [JSON.stringify([contact("Dupont"), contact("Someone else"), contact("Testunmappedbeta")])])
+    expect((await release(run.id, { packageIds: [1] })).status).toBe(409)
+    state.platform = false
+    expect((await release(run.id, { packageIds: [1] })).status).toBe(404)
+    expect((await query("SELECT screening FROM contact_packages WHERE id=1")).rows[0].screening).toBeNull()
   })
 })

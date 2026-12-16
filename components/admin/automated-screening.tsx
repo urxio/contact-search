@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog"
 import { PageFrame } from "@/components/workspace/page-frame"
+import { ScreeningRelease } from "@/components/admin/screening-release"
 import { SCREENING_COUNTRIES, type ScreeningDecision } from "@/lib/screening-policy"
 import { cn } from "@/lib/utils"
 
@@ -329,6 +330,7 @@ export function AutomatedScreening({ slug }: { slug: string }) {
               </>}
               <nav aria-label="Results pages" className="flex flex-wrap items-center justify-between gap-3 border-t pt-4"><Button size="sm" variant="outline" disabled={busy || resultsPending || page <= 1} onClick={() => changeResults(filter, page - 1)}><ChevronLeft aria-hidden="true" className="mr-1 h-4 w-4" />Previous</Button><span className="text-xs tabular-nums text-muted-foreground">Page {page} of {pageCount} · {formatCount(filteredCount)} contacts</span><Button size="sm" variant="outline" disabled={busy || resultsPending || page >= pageCount} onClick={() => changeResults(filter, page + 1)}>Next<ChevronRight aria-hidden="true" className="ml-1 h-4 w-4" /></Button></nav>
             </CardContent></Card>
+            <ScreeningRelease base={base} runId={run.id} runActive={Boolean(activeRun)} />
           </>}
         </>}
       </TabsContent>

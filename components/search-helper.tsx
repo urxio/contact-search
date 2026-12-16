@@ -43,6 +43,7 @@ import { BatchActionBar } from "@/components/home/BatchActionBar"
 import { ContactTable } from "@/components/home/ContactTable"
 import { ContactGrid } from "@/components/home/ContactGrid"
 import { OriginBottomBar } from "@/components/home/OriginBottomBar"
+import { ScreeningTabs, type ScreeningFilter } from "@/components/home/ScreeningView"
 import type { EnhancedContact, BaseContact } from "@/types/contact"
 import { useSearchActivity } from "@/hooks/use-search-activity"
 import { forebearsSurnameUrl, normalizeSurname } from "@/lib/surname-countries"
@@ -242,6 +243,7 @@ export default function SearchHelper({
   const [searchQuery, setSearchQuery] = useState("")
   // Debounced search to avoid re-filtering on every keystroke
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState(searchQuery)
+  const [screeningFilter, setScreeningFilter] = useState<ScreeningFilter>("all")
   const [statusFilter, setStatusFilter] = useState<"All" | "Not checked" | "Potentially French" | "Not French" | "Duplicate" | "Detected">("All")
 
   // useRef hook for the file input
@@ -387,8 +389,10 @@ export default function SearchHelper({
     return () => clearTimeout(t)
   }, [searchQuery])
 
+  const hasScreening = useMemo(() => contacts.some((contact) => contact.screening), [contacts])
   const filteredContacts = useMemo(() => {
     return contacts.filter((contact) => {
+      if (screeningFilter !== "all" && hasScreening && contact.screening?.decision !== screeningFilter) return false
       // Apply status filter
       if (statusFilter !== "All" && contact.status !== statusFilter) {
         return false
@@ -416,7 +420,7 @@ export default function SearchHelper({
 
       return true
     })
-  }, [contacts, debouncedSearchQuery, statusFilter, showUpdateNeeded])
+  }, [contacts, debouncedSearchQuery, statusFilter, showUpdateNeeded, screeningFilter, hasScreening])
 
   // "Mark as Not French" only makes sense for contacts the auto-detector
   // already flagged — only show it when every selected contact is "Detected".
@@ -850,6 +854,8 @@ export default function SearchHelper({
     activePackageIdRef.current = draft.packageId ?? null
     const nextContacts = Array.isArray(draft.contacts) ? draft.contacts : []
     setContacts(nextContacts)
+    // Screened packages open on Keep, the names most worth checking first.
+    setScreeningFilter(nextContacts.some((contact: EnhancedContact) => contact.screening) ? "keep" : "all")
     setGlobalNotes(draft.globalNotes || "")
     setTerritoryZipcode(draft.territoryZipcode || "")
     setTerritoryPageRange(draft.territoryPageRange || "")
@@ -2687,6 +2693,7 @@ export default function SearchHelper({
               </div>
             </CardHeader>
             <CardContent>
+              {hasScreening && <ScreeningTabs contacts={contacts} value={screeningFilter} onChange={setScreeningFilter} />}
               <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
                 <div className="flex-1">
                   <Input
