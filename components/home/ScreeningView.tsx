@@ -52,7 +52,11 @@ export function ScreeningTabs({ contacts, value, onChange }: { contacts: Enhance
 }
 
 function shortReason(screening: ContactScreening) {
-  const origin = screening.origins[0]
+  if (screening.flag === "mixed_evidence") return `Mixed: ${screening.origins[0]?.country ?? "other"} first${screening.basis ? `, ${screening.basis} weaker` : ""}`
+  if (screening.flag === "thin_evidence") return "Only one source"
+  // Keep rests on a target country; show that one, not whichever origin happens to be listed first.
+  const origin = (screening.decision === "keep" && screening.basis
+    ? screening.origins.find(item => item.country === screening.basis) : null) ?? screening.origins[0]
   if (!origin) return screening.reason.startsWith("Surname matches") ? "Dictionary match" : "No clear origin"
   const sources = origin.sources.length
   return `${origin.country}${sources ? ` · ${sources} ${sources === 1 ? "source" : "sources"}` : ""}`

@@ -12,6 +12,8 @@ export interface BaseContact {
 export interface ContactScreening {
   decision: "keep" | "review" | "low_priority"
   reason: string
+  basis?: string | null
+  flag?: "thin_evidence" | "mixed_evidence" | null
   origins: { country: string; sources: { url: string; title: string }[] }[]
 }
 

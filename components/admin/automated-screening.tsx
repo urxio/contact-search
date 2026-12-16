@@ -34,7 +34,7 @@ type Item = {
   not_before?: string | null; surname_contact_count?: number
   flag?: "thin_evidence" | "mixed_evidence" | null; corrected_at?: string | null
 }
-type Results = { run: Run; items: Item[]; counts: Partial<Record<ScreeningDecision, number>>; page: number; unavailablePackageCount: number }
+type Results = { run: Run; items: Item[]; counts: Partial<Record<ScreeningDecision, number>>; total?: number; query?: string; page: number; unavailablePackageCount: number }
 const labels: Record<ScreeningDecision, string> = { keep: "Keep", review: "Review", low_priority: "Low priority" }
 const badge: Record<ScreeningDecision, string> = {
   keep: "bg-emerald-100 text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200",
@@ -119,6 +119,8 @@ export function AutomatedScreening({ slug }: { slug: string }) {
   const [runId, setRunId] = useState("")
   const [results, setResults] = useState<Results | null>(null)
   const [filter, setFilter] = useState("all")
+  const [nameInput, setNameInput] = useState("")
+  const [nameQuery, setNameQuery] = useState("")
   const [page, setPage] = useState(1)
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -159,7 +161,7 @@ export function AutomatedScreening({ slug }: { slug: string }) {
     if (!runId) return
     const version = ++requestVersion.current
     try {
-      const data = await jsonResponse(await fetch(`${base}/${runId}?decision=${filter}&page=${page}`, { cache: "no-store" }))
+      const data = await jsonResponse(await fetch(`${base}/${runId}?decision=${filter}&page=${page}${nameQuery ? `&q=${encodeURIComponent(nameQuery)}` : ""}`, { cache: "no-store" }))
       if (version === requestVersion.current) {
         setResults(data)
         setResultsError("")
@@ -170,7 +172,18 @@ export function AutomatedScreening({ slug }: { slug: string }) {
       if (version === requestVersion.current) setResultsError((e as Error).message)
       throw e
     } finally { if (version === requestVersion.current) setResultsPending(false) }
-  }, [base, runId, filter, page])
+  }, [base, runId, filter, page, nameQuery])
+
+  // Search names across the whole run, not only the page on screen.
+  useEffect(() => {
+    const value = nameInput.trim()
+    const timer = window.setTimeout(() => {
+      if (value === nameQuery) return
+      requestVersion.current += 1
+      setResultsPending(true); setResultsError(""); setNameQuery(value); setPage(1)
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [nameInput, nameQuery])
 
   useEffect(() => {
     let active = true
@@ -191,7 +204,7 @@ export function AutomatedScreening({ slug }: { slug: string }) {
 
   function chooseRun(id: string) {
     requestVersion.current += 1
-    setResults(null); setResultsError(""); setRunId(id); setFilter("all"); setPage(1); setNotice(""); setError(""); setLastUpdated(null); setResultsPending(true)
+    setResults(null); setResultsError(""); setRunId(id); setFilter("all"); setPage(1); setNameInput(""); setNameQuery(""); setNotice(""); setError(""); setLastUpdated(null); setResultsPending(true)
   }
 
   function changeResults(nextFilter: string, nextPage = 1) {
@@ -230,7 +243,7 @@ export function AutomatedScreening({ slug }: { slug: string }) {
   const combinedCount = packages.filter(pkg => combinedSelection.includes(pkg.id)).reduce((sum, pkg) => sum + pkg.contactCount, 0)
   const researchEnabled = useLuna && lookupAvailable
   const canStart = selected.length > 0 && selected.length <= 10 && selectedCount > 0 && selectedCount <= 25000 && targets.length > 0 && (!researchEnabled || (Number.isInteger(lookupLimit) && lookupLimit >= 1 && lookupLimit <= 1000))
-  const filteredCount = results ? filter === "all" ? results.run.contact_count : results.counts[filter as ScreeningDecision] ?? 0 : 0
+  const filteredCount = results ? filter === "all" ? results.total ?? results.run.contact_count : results.counts[filter as ScreeningDecision] ?? 0 : 0
   const pageCount = Math.max(1, Math.ceil(filteredCount / 100))
   useEffect(() => { if (page > pageCount) { setResultsPending(true); setPage(pageCount) } }, [page, pageCount])
   const progressDone = run?.metrics?.contactsDone ?? run?.surnames_done ?? 0
@@ -321,12 +334,14 @@ export function AutomatedScreening({ slug }: { slug: string }) {
               {(run.status === "paused" || run.stalled) && <div className="mt-4 flex flex-col gap-3 rounded-xl border p-4 sm:flex-row sm:items-end sm:justify-between"><div className="space-y-2"><label htmlFor="resume-lookup-limit" className="text-sm font-medium">Total lookup allowance for this run</label><Input id="resume-lookup-limit" className="w-32" type="number" min={Math.max(1, run.lookup_count)} max={1000} disabled={busy} value={resumeLimit} onChange={e => setResumeLimit(Number(e.target.value))} /><p className="text-xs text-muted-foreground">Includes {run.lookup_count} previous calls. Raise it if the lookup limit was reached.</p></div><Button disabled={busy || results.unavailablePackageCount > 0 || !Number.isInteger(resumeLimit) || resumeLimit < Math.max(1, run.lookup_count) || resumeLimit > 1000} onClick={() => action({ action: "resume", lookupLimit: resumeLimit })}><Play aria-hidden="true" className="mr-2 h-4 w-4" />{run.stalled ? "Restart stalled run" : "Resume screening"}</Button></div>}
             </CardContent></Card>
             <Card><CardHeader className="space-y-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><CardTitle className="text-lg">Review results</CardTitle><p role="status" className="mt-1 text-xs text-muted-foreground">{busy ? "Saving changes…" : "Change any suggestion below. Your decisions are saved automatically."}</p>{corrections && corrections.total > 0 && <p className="mt-1 text-xs text-muted-foreground">Research mistakes reported in this workspace: {formatCount(corrections.total)} ({formatCount(corrections.last30Days)} in the last 30 days).</p>}</div><span className="text-xs text-muted-foreground">{lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Updating…"}</span></div>
-              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap" aria-label="Filter screening results">{["all", "keep", "review", "low_priority"].map(value => <Button key={value} size="sm" variant={filter === value ? "default" : "outline"} aria-pressed={filter === value} disabled={busy || resultsPending} onClick={() => { if (filter !== value) changeResults(value) }} className="justify-between gap-3">{value === "all" ? "All contacts" : labels[value as ScreeningDecision]}<span className="tabular-nums opacity-80">{formatCount(value === "all" ? run.contact_count : results.counts[value as ScreeningDecision] ?? 0)}</span></Button>)}</div>
+              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap" aria-label="Filter screening results">{["all", "keep", "review", "low_priority"].map(value => <Button key={value} size="sm" variant={filter === value ? "default" : "outline"} aria-pressed={filter === value} disabled={busy || resultsPending} onClick={() => { if (filter !== value) changeResults(value) }} className="justify-between gap-3">{value === "all" ? "All contacts" : labels[value as ScreeningDecision]}<span className="tabular-nums opacity-80">{formatCount(value === "all" ? results.total ?? run.contact_count : results.counts[value as ScreeningDecision] ?? 0)}</span></Button>)}</div>
+              <div className="relative max-w-sm"><Search aria-hidden="true" className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" /><Input type="search" aria-label="Search this screening by name" placeholder="Search names in this screening, e.g. Allen" className="pl-9" value={nameInput} onChange={e => setNameInput(e.target.value)} /></div>
+              {nameQuery && <p className="text-xs text-muted-foreground">Showing contacts matching “{nameQuery}” across the whole run. <button type="button" className="text-primary underline-offset-4 hover:underline" onClick={() => setNameInput("")}>Clear search</button></p>}
             </CardHeader><CardContent className="space-y-4">
               {resultsError ? <div role="alert" className="rounded-xl border border-destructive/30 p-5 text-sm"><p>Results could not be refreshed: {resultsError}</p><Button variant="outline" className="mt-3" onClick={() => void refreshResults().catch(() => {})}>Retry loading results</Button></div> : resultsPending ? <div role="status" className="flex min-h-48 items-center justify-center gap-2 text-sm text-muted-foreground"><Loader2 aria-hidden="true" className="h-4 w-4 animate-spin motion-reduce:animate-none" />Loading results…</div> : <>
                 <div className="hidden overflow-x-auto rounded-xl border md:block"><table className="w-full text-left text-sm"><caption className="sr-only">Screening results and editable admin decisions</caption><thead className="bg-muted/50 text-xs text-muted-foreground"><tr><th scope="col" className="p-4 font-medium">Contact / package</th><th scope="col" className="p-4 font-medium">Decision</th><th scope="col" className="min-w-64 p-4 font-medium">Evidence</th><th scope="col" className="min-w-40 p-4 font-medium">Your review</th></tr></thead><tbody>{results.items.map(item => <tr key={item.id} className="border-t align-top"><td className="p-4"><p className="font-medium">{item.contact.firstName} {item.contact.lastName}</p><p className="mt-1 text-xs text-muted-foreground">{item.contact.city} {item.contact.zipcode}</p><p className="mt-2 text-xs text-muted-foreground">{item.package_name} · row {item.source_row}</p></td><td className="p-4"><Decision item={item} /></td><td className="p-4"><Evidence item={item} /></td><td className="space-y-3 p-4">{reviewSelect(item)}<CorrectionControl item={item} busy={busy} onCorrect={country => action({ action: "correct", surname: item.surname, country })} /></td></tr>)}</tbody></table></div>
                 <div className="space-y-3 md:hidden">{results.items.map(item => <article key={item.id} className="space-y-4 rounded-xl border p-4"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><h3 className="break-words text-sm font-semibold">{item.contact.firstName} {item.contact.lastName}</h3><p className="mt-1 text-xs text-muted-foreground">{item.contact.city} {item.contact.zipcode}</p><p className="mt-1 text-xs text-muted-foreground">{item.package_name} · row {item.source_row}</p></div><Decision item={item} /></div><Evidence item={item} /><div className="space-y-1.5"><p className="text-xs font-medium">Your review</p>{reviewSelect(item)}<CorrectionControl item={item} busy={busy} onCorrect={country => action({ action: "correct", surname: item.surname, country })} /></div></article>)}</div>
-                {!results.items.length && <div className="rounded-xl border border-dashed px-4 py-12 text-center"><CheckCircle2 aria-hidden="true" className="mx-auto mb-3 h-7 w-7 text-muted-foreground" /><p className="text-sm font-medium">No contacts in this view</p><p className="mt-1 text-xs text-muted-foreground">Choose another filter to see the rest of the run.</p></div>}
+                {!results.items.length && <div className="rounded-xl border border-dashed px-4 py-12 text-center"><CheckCircle2 aria-hidden="true" className="mx-auto mb-3 h-7 w-7 text-muted-foreground" /><p className="text-sm font-medium">No contacts in this view</p><p className="mt-1 text-xs text-muted-foreground">{nameQuery ? "No names match this search with this filter." : "Choose another filter to see the rest of the run."}</p></div>}
               </>}
               <nav aria-label="Results pages" className="flex flex-wrap items-center justify-between gap-3 border-t pt-4"><Button size="sm" variant="outline" disabled={busy || resultsPending || page <= 1} onClick={() => changeResults(filter, page - 1)}><ChevronLeft aria-hidden="true" className="mr-1 h-4 w-4" />Previous</Button><span className="text-xs tabular-nums text-muted-foreground">Page {page} of {pageCount} · {formatCount(filteredCount)} contacts</span><Button size="sm" variant="outline" disabled={busy || resultsPending || page >= pageCount} onClick={() => changeResults(filter, page + 1)}>Next<ChevronRight aria-hidden="true" className="ml-1 h-4 w-4" /></Button></nav>
             </CardContent></Card>

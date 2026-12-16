@@ -560,3 +560,42 @@ describe("releasing screened packages for claiming", () => {
     expect((await query("SELECT screening FROM contact_packages WHERE id=1")).rows[0].screening).toBeNull()
   })
 })
+
+describe("old results, labels and name search", () => {
+  async function oldRuleRun() {
+    state.research.mockResolvedValue([origin("England", 2), origin("Scotland", 2), origin("France", 2)])
+    const run = await create([contact("Allen"), contact("Dupont"), contact("Allen")])
+    await work(run.id)
+    // A run screened before the stricter rule kept any surname with a target country anywhere.
+    await query("UPDATE screening_tasks SET decision='keep',reason='Supported surname association: France.',flag=NULL WHERE run_id=$1 AND surname='allen'", [run.id])
+    return run
+  }
+  it("re-checks old results with today's rules when the run is opened", async () => {
+    const run = await oldRuleRun()
+    const { GET } = await import("@/app/api/c/[slug]/admin/screening/[id]/route")
+    const body = await (await GET(request("https://search.example/api/run"), context(run.id))).json()
+    expect(body.counts).toEqual({ keep: 1, review: 2 })
+    const allen = body.items.find((item: any) => item.surname === "allen")
+    expect(allen).toMatchObject({ decision: "review", flag: "mixed_evidence" })
+  })
+  it("finds names across the whole run", async () => {
+    const run = await oldRuleRun()
+    const { GET } = await import("@/app/api/c/[slug]/admin/screening/[id]/route")
+    const body = await (await GET(request("https://search.example/api/run?q=allen"), context(run.id))).json()
+    expect(body.total).toBe(2)
+    expect(body.items.map((item: any) => item.contact.lastName)).toEqual(["Allen", "Allen"])
+    expect((await (await GET(request("https://search.example/api/run?q=example%20dup"), context(run.id))).json()).total).toBe(1)
+    expect((await (await GET(request("https://search.example/api/run?q=%25"), context(run.id))).json()).total).toBe(0) // wildcards are literal
+  })
+  it("releases re-checked labels that keep the country the decision is based on", async () => {
+    const run = await oldRuleRun()
+    const { POST } = await import("@/app/api/c/[slug]/admin/screening/[id]/release/route")
+    expect((await POST(request("https://search.example/api/release", "POST", { packageIds: [1] }), context(run.id))).status).toBe(200)
+    const label = (await query("SELECT screening->'labels'->0 label FROM contact_packages WHERE id=1")).rows[0].label
+    expect(label).toMatchObject({ decision: "review", flag: "mixed_evidence", basis: "France" })
+    expect(label.origins.map((origin: any) => origin.country)).toEqual(["England", "France"])
+    const { labelOrigins } = await import("@/lib/screening-release")
+    expect(labelOrigins([origin("France", 3), origin("Haiti", 1), origin("Spain", 1)], ["France", "Haiti"]).origins.map(o => o.country)).toEqual(["France", "Haiti"])
+    expect(labelOrigins([origin("Spain", 3), origin("Italy", 1)], ["France"])).toMatchObject({ basis: null })
+  })
+})

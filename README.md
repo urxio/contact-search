@@ -110,7 +110,13 @@ list marks these packages **Screened** with their Keep/Review/Low priority count
 gives the usual search page with Forebears, Luna and TruePeopleSearch, plus Keep, Review, Low
 priority and All tabs (opening on Keep) that show how many rows in each still need a status, and
 each row's label and reason. Members can see every tab, including Low priority. Labels are only a
-surname clue; the member's status choice is what counts. Releasing is refused while a run is
+surname clue; the member's status choice is what counts. Before release, and whenever a finished run is opened, its saved
+research is re-checked with the current rules, so runs screened before a rule change are
+corrected (your own row choices still win). Each row's short label names the target country its
+decision rests on, or says the evidence is mixed or rests on one source. The results list has a
+name search that covers the whole run, not only the page on screen. To refresh the labels of a
+package that is already being worked on, unassign it and release it again: saved progress keeps
+its statuses, notes and checks and only gets new labels. Releasing is refused while a run is
 active, when a package is in progress or assigned elsewhere, or when its rows changed since the
 screening.
 

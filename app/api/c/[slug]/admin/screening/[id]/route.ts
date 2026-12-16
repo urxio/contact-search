@@ -7,6 +7,7 @@ import { evidenceVerdict, listScreeningRuns, validRunId } from "@/lib/screening-
 import { normalizeSurname, validSurname } from "@/lib/surname-countries"
 import { safeCsvCell } from "@/lib/screening-policy"
 import { dispatchScreeningRun } from "@/lib/screening-dispatch"
+import { recheckRunDecisions } from "@/lib/screening-release"
 import { eligibleScreeningPackageIds, SCREENING_PACKAGE_ELIGIBILITY, SCREENING_PACKAGE_JOINS, SCREENING_UNAVAILABLE_MESSAGE } from "@/lib/screening-packages"
 import { apiError, assertMultiTenantEnabled } from "../../../../_shared"
 
@@ -50,14 +51,23 @@ export async function GET(req: NextRequest, { params }: Context) {
     }
     const parsedPage = Number(req.nextUrl.searchParams.get("page") ?? 1)
     if (!Number.isSafeInteger(parsedPage) || parsedPage < 1 || parsedPage > 500) return NextResponse.json({ error: "Invalid page." }, { status: 400 })
+    // Finished runs are brought up to today's rules, so older results match what release hands out.
+    if (!["queued", "running"].includes(run.status)) await recheckRunDecisions(pool, params.id, run.target_countries ?? [])
+    // Optional name search across the whole run: first name, last name or full name.
+    const query = (req.nextUrl.searchParams.get("q") ?? "").trim().replace(/\s+/g, " ").slice(0, 80)
+    const pattern = query ? `%${query.replace(/[\\%_]/g, match => `\\${match}`)}%` : ""
+    const nameMatch = `($5='' OR i.contact->>'lastName' ILIKE $5 OR i.contact->>'firstName' ILIKE $5
+      OR concat_ws(' ',i.contact->>'firstName',i.contact->>'lastName') ILIKE $5)`
     const [items, counts] = await Promise.all([
-      pool.query(`${itemSelect} WHERE i.run_id=$1 AND i.congregation_id=$2 AND ($3='all' OR COALESCE(i.override_decision,t.decision)=$3)
-        ORDER BY i.package_id,i.source_row LIMIT 100 OFFSET $4`, [params.id, auth.congregation.id, filter, (parsedPage - 1) * 100]),
+      pool.query(`${itemSelect} WHERE i.run_id=$1 AND i.congregation_id=$2 AND ($3='all' OR COALESCE(i.override_decision,t.decision)=$3) AND ${nameMatch}
+        ORDER BY i.package_id,i.source_row LIMIT 100 OFFSET $4`, [params.id, auth.congregation.id, filter, (parsedPage - 1) * 100, pattern]),
       pool.query(`SELECT COALESCE(i.override_decision,t.decision) decision,count(*)::int count
         FROM screening_items i JOIN screening_tasks t ON t.run_id=i.run_id AND t.surname=i.surname
-        WHERE i.run_id=$1 AND i.congregation_id=$2 GROUP BY COALESCE(i.override_decision,t.decision)`, [params.id, auth.congregation.id]),
+        WHERE i.run_id=$1 AND i.congregation_id=$2 AND ${nameMatch.replaceAll("$5", "$3")} GROUP BY COALESCE(i.override_decision,t.decision)`, [params.id, auth.congregation.id, pattern]),
     ])
-    return NextResponse.json({ run, items: items.rows, counts: Object.fromEntries(counts.rows.map(row => [row.decision, row.count])), page: parsedPage, unavailablePackageCount }, { headers: { "Cache-Control": "no-store" } })
+    const countMap = Object.fromEntries(counts.rows.map(row => [row.decision, row.count]))
+    const total = counts.rows.reduce((sum, row) => sum + row.count, 0)
+    return NextResponse.json({ run, items: items.rows, counts: countMap, total, query, page: parsedPage, unavailablePackageCount }, { headers: { "Cache-Control": "no-store" } })
   } catch (error) { return apiError(error) }
 }
 

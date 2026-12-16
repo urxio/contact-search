@@ -1,13 +1,17 @@
 import type { PoolClient } from "pg"
 import { insertPackageAudit } from "@/lib/contact-packages"
 import { assertNoSegmentConflict } from "@/lib/team-segments"
-import type { ScreeningDecision } from "@/lib/screening-policy"
+import { countryKey, type ScreeningDecision, type ScreeningFlag } from "@/lib/screening-policy"
+import { evidenceVerdict, type EvidenceSource } from "@/lib/screening-jobs"
 
 // A released package carries a frozen copy of the screening labels, one per package row, so
 // later research or corrections never change a package somebody is already working on.
 export type ScreeningLabel = {
   decision: ScreeningDecision
   reason: string
+  // The target country the decision rests on, and any doubt flag, for the row's short label.
+  basis?: string | null
+  flag?: ScreeningFlag | null
   origins: { country: string; sources: { url: string; title: string }[] }[]
 }
 export type PackageScreening = {
@@ -53,14 +57,53 @@ function sameRow(a: { lastName?: string; address?: string } | undefined, b: { la
   return Boolean(a && b) && key(a!.lastName) === key(b!.lastName) && key(a!.address) === key(b!.address)
 }
 
+type StoredOrigin = { country: string; explanation?: string; sources?: { url: string; title?: string }[] }
+
+/**
+ * Re-applies today's screening rules to a run's saved research, so results from before a rule
+ * change (for example "Keep only when the strongest origin is a target country") are corrected.
+ * Dictionary matches, unfinished and failed lookups, and admins' row choices are left alone.
+ */
+export async function recheckRunDecisions(client: Pick<PoolClient, "query">, runId: string, targets: string[]) {
+  const tasks = (await client.query(`SELECT surname,decision,reason,flag,origins,evidence_kind FROM screening_tasks
+    WHERE run_id=$1 AND status='done' AND resolution IN ('luna','evidence_cache','manual_cache')`, [runId])).rows
+  let changed = 0
+  for (const task of tasks) {
+    const kind: EvidenceSource = task.evidence_kind === "correction" || task.evidence_kind === "manual" ? task.evidence_kind : "origin"
+    const verdict = evidenceVerdict(task.surname, targets, kind, task.origins ?? [])
+    if (verdict.decision === task.decision && verdict.reason === task.reason && (verdict.flag ?? null) === (task.flag ?? null)) continue
+    await client.query(`UPDATE screening_tasks SET decision=$3,reason=$4,flag=$5 WHERE run_id=$1 AND surname=$2`,
+      [runId, task.surname, verdict.decision, verdict.reason, verdict.flag ?? null])
+    changed += 1
+  }
+  return changed
+}
+
+// Keeps the strongest origin and, when it is not a target, the strongest target-country origin,
+// so a label always shows the country its decision is based on.
+export function labelOrigins(origins: StoredOrigin[], targets: string[]) {
+  const targetKeys = new Set(targets.map(countryKey))
+  const target = origins.find(origin => targetKeys.has(countryKey(origin.country)))
+  const picked = [origins[0], target && target !== origins[0] ? target : origins[1]].filter(Boolean) as StoredOrigin[]
+  return {
+    basis: target?.country ?? null,
+    origins: picked.slice(0, MAX_ORIGINS).map(origin => ({
+      country: origin.country,
+      sources: (origin.sources ?? []).slice(0, MAX_SOURCES).map(source => ({ url: source.url, title: source.title ?? "" })),
+    })),
+  }
+}
+
 /** Caller owns the transaction and has checked that the actor is a platform owner. */
 export async function releaseScreenedPackages(client: PoolClient, input: {
   congregationId: number; actorUserId: number; runId: string; packageIds: number[]; assignToUserId: number | null
 }) {
-  const run = (await client.query(`SELECT status FROM screening_runs WHERE id=$1 AND congregation_id=$2 FOR UPDATE`,
+  const run = (await client.query(`SELECT status,target_countries FROM screening_runs WHERE id=$1 AND congregation_id=$2 FOR UPDATE`,
     [input.runId, input.congregationId])).rows[0]
   if (!run) throw new ScreeningReleaseError("Screening run not found.", 404)
   if (["queued", "running"].includes(run.status)) throw new ScreeningReleaseError("Pause or finish this screening before releasing packages.")
+  const targets: string[] = run.target_countries ?? []
+  await recheckRunDecisions(client, input.runId, targets)
 
   let assignee: { display_name: string } | null = null
   if (input.assignToUserId) {
@@ -83,7 +126,8 @@ export async function releaseScreenedPackages(client: PoolClient, input: {
       throw new ScreeningReleaseError(`“${row.name}” is already being worked on or is assigned to someone else, so it can't be released.`)
     }
     const items = (await client.query(`SELECT i.source_row,i.contact,COALESCE(i.override_decision,t.decision) decision,
-        CASE WHEN t.status='done' THEN t.reason ELSE 'Not researched yet. Check it manually.' END reason,t.origins
+        CASE WHEN t.status='done' THEN t.reason ELSE 'Not researched yet. Check it manually.' END reason,t.origins,
+        CASE WHEN i.override_decision IS NULL THEN t.flag END flag
       FROM screening_items i JOIN screening_tasks t ON t.run_id=i.run_id AND t.surname=i.surname
       WHERE i.run_id=$1 AND i.congregation_id=$2 AND i.package_id=$3 ORDER BY i.source_row`, [input.runId, input.congregationId, packageId])).rows
     const contacts: { lastName?: string; address?: string }[] = Array.isArray(row.contacts) ? row.contacts : []
@@ -91,13 +135,10 @@ export async function releaseScreenedPackages(client: PoolClient, input: {
     if (!items.length || items.length !== contacts.length || items.some((item, index) => item.source_row !== index + 1 || !sameRow(item.contact, contacts[index]))) {
       throw new ScreeningReleaseError(`“${row.name}” changed after this screening. Run a new screening for it before releasing.`)
     }
-    const labels: ScreeningLabel[] = items.map(item => ({
-      decision: item.decision, reason: item.reason,
-      origins: (item.origins ?? []).slice(0, MAX_ORIGINS).map((origin: { country: string; sources?: { url: string; title?: string }[] }) => ({
-        country: origin.country,
-        sources: (origin.sources ?? []).slice(0, MAX_SOURCES).map(source => ({ url: source.url, title: source.title ?? "" })),
-      })),
-    }))
+    const labels: ScreeningLabel[] = items.map(item => {
+      const { basis, origins } = labelOrigins(item.origins ?? [], targets)
+      return { decision: item.decision, reason: item.reason, basis, flag: item.flag ?? null, origins }
+    })
     const counts = { keep: 0, review: 0, low_priority: 0 } as Record<ScreeningDecision, number>
     for (const label of labels) counts[label.decision] += 1
     const screening: PackageScreening = { runId: input.runId, releasedAt: new Date().toISOString(), releasedByUserId: input.actorUserId, counts, labels }
