@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { cookies } from "next/headers"
 import { pool, ensureSchema } from "@/lib/db"
 import { getDictionarySet } from "@/lib/dictionary"
-import { normalizeName } from "@/utils/french-name-detection"
+import { matchesDictionary, normalizeName } from "@/utils/french-name-detection"
 
 function requireAdmin(): NextResponse | null {
   const cookieStore = cookies()
@@ -94,7 +94,7 @@ async function runScan() {
     })
     .filter(({ normalized, row }) =>
       normalized &&
-      dictionarySet.has(normalized) &&
+      matchesDictionary(normalized, dictionarySet) &&
       !dismissedSet.has(`${row.submission_id}:${row.contact_id}`) &&
       !frenchAddressSet.has(normalizeAddress(row.address, row.city, row.zipcode)),
     )

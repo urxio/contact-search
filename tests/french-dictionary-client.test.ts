@@ -31,6 +31,15 @@ describe("browser dictionary loading", () => {
     expect(dictionary.isPotentiallyFrench("Jean Martin")).toBe(true)
   })
 
+  it("matches hyphenated surnames by their parts and whole form", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ lines: ["baptiste", "saint-louis"] }), { status: 200 })))
+    const dictionary = await import("@/utils/french-name-detection")
+    await dictionary.loadDictionaryIfNeeded()
+    expect(dictionary.isPotentiallyFrench("Alex Jean-Baptiste")).toBe(true)
+    expect(dictionary.isPotentiallyFrench("Alex Saint-Louis")).toBe(true)
+    expect(dictionary.isPotentiallyFrench("Alex Smith-Jones")).toBe(false)
+    expect(dictionary.dictionaryCandidates("marie jean-baptiste")).toEqual(["marie jean-baptiste", "marie", "jean-baptiste", "jean", "baptiste"])
+  })
   it("keeps the last successful dictionary when a refresh temporarily fails", async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date("2026-08-22T12:00:00Z"))

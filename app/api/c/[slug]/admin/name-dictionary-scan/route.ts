@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { pool } from "@/lib/db"
 import { auditEvent, requireCongregationAdmin, validateMutationOrigin } from "@/lib/auth"
 import { getDictionarySet } from "@/lib/dictionary"
-import { normalizeName } from "@/utils/french-name-detection"
+import { matchesDictionary, normalizeName } from "@/utils/french-name-detection"
 import { apiError, assertMultiTenantEnabled, integer, RouteContext } from "../../../_shared"
 import { parseContactRefs, recomputeCounters, updateContactStatus, updateManyStatusesAtomic } from "../_contacts"
 
@@ -39,7 +39,7 @@ async function scan(congregationId: number) {
     const parts = String(row.full_name || "").trim().split(/\s+/)
     const lastName = String(row.last_name || parts.at(-1) || "")
     return { row, lastName, normalized: normalizeName(lastName) }
-  }).filter(({ row, normalized }: any) => normalized && names.has(normalized) &&
+  }).filter(({ row, normalized }: any) => normalized && matchesDictionary(normalized, names) &&
     !hidden.has(`${row.submission_id}:${row.contact_id}`) &&
     !coveredAddresses.has(normalizeAddress(row.address, row.city, row.zipcode)))
   const counts = new Map<string, number>()

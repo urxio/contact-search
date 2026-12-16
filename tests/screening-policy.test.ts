@@ -8,7 +8,13 @@ describe("surname screening policy", () => {
     expect(screenSurname({ surname: "Dupré", dictionary: new Set(["dupre"]), targets: ["France"], evidence: { kind: "origin", origins: [origin("Germany")] } }).decision).toBe("keep")
     expect(dictionaryMatches("de Villiers", new Set(["villiers"]))).toBe(true)
     expect(dictionaryMatches("D’Angelo", new Set(["d'angelo"]))).toBe(true)
-    expect(dictionaryMatches("Martin-Smith", new Set(["martin"]))).toBe(false)
+    // Hyphenated surnames match when the whole name or any part is in the dictionary.
+    expect(dictionaryMatches("Martin-Smith", new Set(["martin"]))).toBe(true)
+    expect(dictionaryMatches("Jean-Baptiste", new Set(["baptiste"]))).toBe(true)
+    expect(dictionaryMatches("Saint-Louis", new Set(["saint-louis"]))).toBe(true)
+    expect(dictionaryMatches("Marie Jean-Baptiste", new Set(["jean-baptiste"]))).toBe(true)
+    expect(dictionaryMatches("Smith-Jones", new Set(["martin"]))).toBe(false)
+    expect(dictionaryMatches("B-Smith", new Set(["b"]))).toBe(false)
   })
   it("sends mixed evidence to review when a target association is weaker than the strongest origin", () => {
     const mixed = screenSurname({ surname: "Example", dictionary: new Set(), targets: ["Côte d’Ivoire"], evidence: { kind: "origin", origins: [origin("Germany"), origin("Ivory Coast")] } })

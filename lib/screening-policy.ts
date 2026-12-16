@@ -1,4 +1,4 @@
-import { normalizeName } from "@/utils/french-name-detection"
+import { matchesDictionary, normalizeName } from "@/utils/french-name-detection"
 import type { SurnameOrigin } from "@/lib/surname-origins"
 
 export const SCREENING_VERSION = 1
@@ -25,7 +25,7 @@ export function countryKey(country: string) {
 }
 export function dictionaryMatches(value: string, dictionary: Set<string>) {
   const normalized = normalizeName(value.replace(/[’‘]/g, "'")).replace(/\s+/g, " ")
-  return Boolean(normalized) && (dictionary.has(normalized) || normalized.split(/\s+/).some(part => dictionary.has(part)))
+  return Boolean(normalized) && matchesDictionary(normalized, dictionary)
 }
 export type ScreeningFlag = "thin_evidence" | "mixed_evidence"
 export const SCREENING_MIN_SOURCES_FOR_LOW_PRIORITY = 2
