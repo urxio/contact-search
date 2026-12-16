@@ -7,6 +7,7 @@ type WorkspaceRuntime = {
   authenticatedUserId?: number
   authenticatedDisplayName?: string
   canManagePackages?: boolean
+  isPlatformAdmin?: boolean
   embedded?: boolean
 }
 
@@ -17,11 +18,12 @@ export function WorkspaceRuntimeProvider({
   authenticatedUserId,
   authenticatedDisplayName,
   canManagePackages = false,
+  isPlatformAdmin = false,
   embedded = true,
   children,
 }: WorkspaceRuntime & { children: React.ReactNode }) {
   return (
-    <WorkspaceContext.Provider value={{ slug, authenticatedUserId, authenticatedDisplayName, canManagePackages, embedded }}>
+    <WorkspaceContext.Provider value={{ slug, authenticatedUserId, authenticatedDisplayName, canManagePackages, isPlatformAdmin, embedded }}>
       {children}
     </WorkspaceContext.Provider>
   )

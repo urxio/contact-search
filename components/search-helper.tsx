@@ -33,6 +33,7 @@ import { toast } from "sonner"
 import { ForebearsNotice, type ForebearsNoticeState } from "@/components/home/ForebearsNotice"
 import { FloatingProgress } from "@/components/ui/floating-progress"
 import { loadDictionaryIfNeeded, isPotentiallyFrench } from "@/utils/french-name-detection"
+import { changeDictionary, MAX_QUICK_DICTIONARY_NAMES, surnamesToAdd, surnamesToRemove } from "@/lib/dictionary-client"
 // Home sub-components
 import { ImportBar } from "@/components/home/ImportBar"
 import { PackageDialogs, type PendingPackageUpload } from "@/components/home/PackageDialogs"
@@ -319,6 +320,9 @@ export default function SearchHelper({
       .catch(() => setInstructionNotifications([]))
   }, [workspaceSlug])
   const isWorkspaceAdmin = workspace?.canManagePackages === true
+  // Platform owners can edit the shared French dictionary straight from the contact list.
+  const isPlatformAdmin = workspace?.isPlatformAdmin === true
+  const [dictionaryBusy, setDictionaryBusy] = useState(false)
   useEffect(() => {
     if (!workspaceSlug || !isWorkspaceAdmin) { setAdminInstructionNotifications([]); return }
     fetch(`/api/c/${encodeURIComponent(workspaceSlug)}/admin-instructions`, { cache: "no-store" })
@@ -1255,6 +1259,29 @@ export default function SearchHelper({
     [selectedContacts],
   )
 
+  // After a dictionary edit, update "Detected" across the list: rows that no longer match go back
+  // to "Not checked", unchecked rows that now match become "Detected". Other statuses and rows
+  // someone marked as not French are left alone.
+  const refreshDictionaryMatches = useCallback(async () => {
+    await loadDictionaryIfNeeded(true)
+    setContacts((prev) => prev.map((contact) => {
+      const matched = isPotentiallyFrench(contact.lastName || contact.fullName || "")
+      if (contact.status === "Detected" && !matched) return { ...contact, status: "Not checked", frenchNameMatched: false }
+      if (contact.status === "Not checked" && matched && contact.nameFeedback !== "not-french") return { ...contact, status: "Detected", frenchNameMatched: true }
+      return contact
+    }))
+  }, [])
+
+  const undoDictionaryChange = useCallback(async (action: "add" | "remove", names: string[]) => {
+    try {
+      await changeDictionary(action, names)
+      await refreshDictionaryMatches()
+      toast.success(action === "add" ? `Put ${names.join(", ")} back in the dictionary.` : `Removed ${names.join(", ")} from the dictionary again.`)
+    } catch (error) {
+      toast.error(`Undo failed: ${(error as Error).message}`)
+    }
+  }, [refreshDictionaryMatches])
+
   // User correction of the automated French-name detection, kept separate
   // from the workflow `status` field so it survives status changes and can
   // later be mined (via the submissions JSONB) to improve the dictionary.
@@ -1263,22 +1290,86 @@ export default function SearchHelper({
   // corrected, it's reset to "Not checked" rather than left as a stale
   // "Detected" label. (Positive feedback is implied by marking a contact's
   // status "Potentially French" instead.)
-  const markSelectedAsNotFrenchName = useCallback(() => {
+  const markSelectedAsNotFrenchName = useCallback(async () => {
     if (selectedContacts.length === 0) {
       toast.error("Please select contacts to update")
       return
     }
+    const selectedSet = new Set(selectedContacts)
+    const selectedRows = contacts.filter((contact) => selectedSet.has(contact.id))
 
     setContacts((prevContacts) =>
       prevContacts.map((contact) =>
-        selectedContacts.includes(contact.id)
+        selectedSet.has(contact.id)
           ? { ...contact, nameFeedback: "not-french", status: "Not checked" }
           : contact,
       ),
     )
+    const marked = `Marked ${selectedRows.length} contact${selectedRows.length !== 1 ? "s" : ""} as Not French names`
+    if (!isPlatformAdmin) {
+      toast.success(marked)
+      return
+    }
 
-    toast.success(`Marked ${selectedContacts.length} contact${selectedContacts.length !== 1 ? "s" : ""} as Not French names`)
-  }, [selectedContacts])
+    // Platform owners: also take the matching surnames out of the shared dictionary.
+    const names = surnamesToRemove(selectedRows.map((contact) => contact.lastName || ""))
+    if (names.length > MAX_QUICK_DICTIONARY_NAMES) {
+      toast.error(`${marked}. Select fewer people to change the dictionary (up to ${MAX_QUICK_DICTIONARY_NAMES} names at once).`)
+      return
+    }
+    setDictionaryBusy(true)
+    try {
+      const removed = await changeDictionary("remove", names)
+      await refreshDictionaryMatches()
+      if (!removed.length) {
+        toast.success(`${marked}. Their surnames weren't in the dictionary.`)
+        return
+      }
+      toast.success(`${marked} and removed ${removed.join(", ")} from the dictionary.`, {
+        duration: 10000,
+        action: { label: "Undo", onClick: () => void undoDictionaryChange("add", removed) },
+      })
+    } catch (error) {
+      toast.error(`${marked}, but the dictionary wasn't changed: ${(error as Error).message}`)
+    } finally {
+      setDictionaryBusy(false)
+    }
+  }, [contacts, selectedContacts, isPlatformAdmin, refreshDictionaryMatches, undoDictionaryChange])
+
+  // Platform owners: add the selected people's whole surnames to the shared dictionary.
+  const addSelectedToDictionary = useCallback(async () => {
+    const selectedSet = new Set(selectedContacts)
+    const selectedRows = contacts.filter((contact) => selectedSet.has(contact.id))
+    const names = surnamesToAdd(selectedRows.map((contact) => contact.lastName || ""))
+    if (!names.length) {
+      toast.error("The selected people have no surname to add")
+      return
+    }
+    if (names.length > MAX_QUICK_DICTIONARY_NAMES) {
+      toast.error(`Select fewer people (up to ${MAX_QUICK_DICTIONARY_NAMES} surnames at once)`)
+      return
+    }
+    setDictionaryBusy(true)
+    try {
+      const added = await changeDictionary("add", names)
+      // The admin has just said these surnames are French, so drop any earlier "not French" mark.
+      setContacts((prev) => prev.map((contact) =>
+        selectedSet.has(contact.id) && contact.nameFeedback === "not-french" ? { ...contact, nameFeedback: undefined } : contact))
+      await refreshDictionaryMatches()
+      if (!added.length) {
+        toast.success(`${names.join(", ")} ${names.length === 1 ? "is" : "are"} already in the dictionary.`)
+        return
+      }
+      toast.success(`Added ${added.join(", ")} to the dictionary.`, {
+        duration: 10000,
+        action: { label: "Undo", onClick: () => void undoDictionaryChange("remove", added) },
+      })
+    } catch (error) {
+      toast.error(`The dictionary wasn't changed: ${(error as Error).message}`)
+    } finally {
+      setDictionaryBusy(false)
+    }
+  }, [contacts, selectedContacts, refreshDictionaryMatches, undoDictionaryChange])
 
   // Function to toggle contact selection
   const toggleContactSelection = useCallback((id: string) => {
@@ -2834,8 +2925,11 @@ export default function SearchHelper({
           selectedCount={selectedContacts.length}
           onClearSelection={() => setSelectedContacts([])}
           onUpdateBatch={updateBatchStatus}
-          onMarkAsNotFrenchName={markSelectedAsNotFrenchName}
+          onMarkAsNotFrenchName={() => void markSelectedAsNotFrenchName()}
           canMarkNotFrench={canMarkSelectedNotFrench}
+          canEditDictionary={isPlatformAdmin}
+          onAddToDictionary={() => void addSelectedToDictionary()}
+          dictionaryBusy={dictionaryBusy}
         />
       </div>
 

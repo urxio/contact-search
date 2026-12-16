@@ -19,6 +19,7 @@ export default async function CongregationSearchPage({ params }: { params: { slu
       authenticatedUserId={access.user.id}
       authenticatedDisplayName={access.membership?.displayName || access.user.displayName}
       canManagePackages={access.user.isPlatformAdmin || access.membership?.role === "admin"}
+      isPlatformAdmin={access.user.isPlatformAdmin}
       embedded
     >
       <SearchHelper />

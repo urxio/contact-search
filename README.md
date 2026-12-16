@@ -125,6 +125,19 @@ If a run stalls for five minutes, the admin can restart it from saved progress. 
 failures cannot guarantee exactly-once provider billing; each new dispatch consumes a
 lookup allowance. Migrations are additive and run through the existing schema runner.
 
+## Quick dictionary edits for platform owners
+
+On the search page, platform owners get two extra choices in the selection bar. **Add to
+dictionary** adds the selected people's whole surnames (for example "jean-baptiste", never its
+parts) to the shared French dictionary. For Detected contacts, **Not French · remove from
+dictionary** marks them as not French, as before, and also removes every dictionary entry that
+matched their surnames, including a hyphenated part such as "louis" in "Saint-Louis". Both
+changes apply to every workspace, are audited, and show the changed names with an **Undo** for
+10 seconds. The list is then re-checked: rows that no longer match go back to Not checked, and
+unchecked rows that now match become Detected. Workspace admins and members keep the original
+Mark as Not French, which only records feedback. Labels in released screening packages are
+frozen and do not change.
+
 ## Manual surname origin research
 
 In a workspace, the globe button in the contact list or grid opens Forebears for a manual surname lookup. The separate Luna button opens a floating bottom panel aligned with the contacts table. GPT-6 Luna uses web search to suggest up to two likely historical or linguistic countries of origin for the surname, with links to the sources used. If the first search finds no supported origin, Luna works in three steps, and the panel says which one it is on (this dev branch checks Forebears first): (1) it fetches the surname's Forebears page and returns the countries in its "Most prevalent in" and "Highest density in" fields, labeled as where the name is common, not proven origin; (2) if Forebears lists none or cannot be read, a web search for the surname's origin; (3) if that also finds nothing, Forebears opens in a new tab for a manual check (if the browser blocks it, use the highlighted **Open Forebears** button). The contact list remains usable while the panel is open, and the result is a clue about the surname, not evidence of a contact's ancestry or nationality.
