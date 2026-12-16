@@ -4,6 +4,7 @@ import { pool } from "@/lib/db"
 import { PACKAGE_LIST_SELECT, serializePackage } from "@/lib/contact-packages"
 import { createScreeningRun, listScreeningRuns, ScreeningError, validRunId } from "@/lib/screening-jobs"
 import { screeningTargets } from "@/lib/screening-policy"
+import { SCREENING_RESEARCH_MODELS, screeningResearchModel } from "@/lib/screening-models"
 import { dispatchScreeningRun } from "@/lib/screening-dispatch"
 import { SCREENING_PACKAGE_ELIGIBILITY } from "@/lib/screening-packages"
 import { apiError, assertMultiTenantEnabled, type RouteContext } from "../../../_shared"
@@ -20,7 +21,7 @@ export async function GET(_req: NextRequest, { params }: RouteContext) {
       listScreeningRuns(auth.congregation.id),
     ])
     return NextResponse.json({ packages: packages.rows.map(row => serializePackage(row, auth.user.id, true)), runs,
-      lookupAvailable: Boolean(process.env.OPENROUTER_API_KEY) }, { headers: { "Cache-Control": "no-store" } })
+      lookupAvailable: Boolean(process.env.OPENROUTER_API_KEY), researchModels: SCREENING_RESEARCH_MODELS }, { headers: { "Cache-Control": "no-store" } })
   } catch (error) { return apiError(error) }
 }
 
@@ -33,13 +34,15 @@ export async function POST(req: NextRequest, { params }: RouteContext) {
     const packageIds = Array.isArray(body.packageIds) ? [...new Set<number>(body.packageIds)] : []
     const targets = screeningTargets(body.targetCountries)
     const lookupLimit = Number(body.lookupLimit)
+    const researchModel = screeningResearchModel(body.researchModel)
+    if (!researchModel) return NextResponse.json({ error: "Choose a supported research model." }, { status: 400 })
     if (typeof body.requestId !== "string" || !validRunId(body.requestId) || !packageIds.length || packageIds.length > 10 || packageIds.some(id => !Number.isSafeInteger(id) || id < 1) ||
         !targets || typeof body.useLuna !== "boolean" || !Number.isInteger(lookupLimit) || lookupLimit < 0 || lookupLimit > 1000 || (body.useLuna && lookupLimit === 0)) {
       return NextResponse.json({ error: "Choose up to 10 packages, at least one target country, and a Luna lookup limit from 1 to 1,000." }, { status: 400 })
     }
     if (body.useLuna && !process.env.OPENROUTER_API_KEY) return NextResponse.json({ error: "Luna is not configured. You can still use dictionary-only screening." }, { status: 503 })
     const run = await createScreeningRun({ congregationId: auth.congregation.id, userId: auth.user.id,
-      packageIds, targets, useLuna: body.useLuna, lookupLimit, requestId: body.requestId })
+      packageIds, targets, useLuna: body.useLuna, lookupLimit, requestId: body.requestId, researchModel })
     if (!run.existing && run.status !== "completed") await dispatchScreeningRun(run.id, run.generation)
     const [current] = await listScreeningRuns(auth.congregation.id, run.id)
     return NextResponse.json({ run: current }, { status: 201 })

@@ -55,7 +55,8 @@ the page or its create, read, control, review, or download APIs.
 
 The mode snapshots package rows, keeps dictionary surname matches, and optionally uses
 the existing server-side `OPENROUTER_API_KEY` for Luna research of unique unmatched
-surnames. Choose the target countries and a maximum number of new lookups; retries
+surnames. Admins choose the research model per run: GPT-6 Luna (default) or DeepSeek V4.1
+Flash. Other models are added only after a side-by-side check. Choose the target countries and a maximum number of new lookups; retries
 count against that cap. A run pauses when its limit is reached. Cached surname-only
 evidence is shared across workspaces; package data and results remain scoped to the
 congregation. Legacy prevalence-only cache results are not treated as origin evidence.

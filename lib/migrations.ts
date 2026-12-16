@@ -406,6 +406,12 @@ const migrations: Migration[] = [{
     )`)
     await client.query(`INSERT INTO screening_provider_state(id) VALUES(1)`)
   }
+},{
+  version:27,name:"screening research model choice",async run(client){
+    // Existing runs and cached evidence came from GPT-6 Luna.
+    await client.query(`ALTER TABLE screening_runs ADD COLUMN research_model TEXT NOT NULL DEFAULT 'openai/gpt-6-luna'`)
+    await client.query(`ALTER TABLE screening_surname_evidence ADD COLUMN research_model TEXT`)
+  }
 }]
 
 const LATEST_MIGRATION_VERSION = migrations[migrations.length - 1].version

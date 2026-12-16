@@ -4,6 +4,7 @@ import { getDictionarySet } from "@/lib/dictionary"
 import { normalizeSurname, validSurname } from "@/lib/surname-countries"
 import { researchSurnameOrigins } from "@/lib/surname-research"
 import { SCREENING_VERSION, screenSurname } from "@/lib/screening-policy"
+import { DEFAULT_SCREENING_MODEL, type ScreeningResearchModel } from "@/lib/screening-models"
 import { classifyResearchFailure, SCREENING_MAX_ATTEMPTS, screeningGlobalConcurrency } from "@/lib/screening-failures"
 import { eligibleScreeningPackageIds, SCREENING_PACKAGE_ELIGIBILITY, SCREENING_PACKAGE_JOINS, SCREENING_UNAVAILABLE_MESSAGE } from "@/lib/screening-packages"
 
@@ -15,7 +16,7 @@ export class ScreeningError extends Error {
 
 export async function createScreeningRun(input: {
   congregationId: number; userId: number; packageIds: number[];
-  targets: string[]; useLuna: boolean; lookupLimit: number; requestId: string
+  targets: string[]; useLuna: boolean; lookupLimit: number; requestId: string; researchModel?: ScreeningResearchModel
 }) {
   const client = await pool.connect()
   try {
@@ -76,10 +77,10 @@ export async function createScreeningRun(input: {
     const status = [...tasks.values()].some(task => task.status === "pending") ? "queued" : "completed"
     await client.query(
       `INSERT INTO screening_runs(id,congregation_id,created_by_user_id,execution_user_id,status,target_countries,
-        dictionary_version,policy_version,package_snapshots,use_luna,lookup_limit)
-       VALUES($1,$2,$3,$3,$4,$5,$6,$7,$8::jsonb,$9,$10)`,
+        dictionary_version,policy_version,package_snapshots,use_luna,lookup_limit,research_model)
+       VALUES($1,$2,$3,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11)`,
       [id, input.congregationId, input.userId, status, input.targets, dictionaryVersion,
-        SCREENING_VERSION, JSON.stringify(snapshots), input.useLuna, input.lookupLimit],
+        SCREENING_VERSION, JSON.stringify(snapshots), input.useLuna, input.lookupLimit, input.researchModel ?? DEFAULT_SCREENING_MODEL],
     )
     await client.query(
       `INSERT INTO screening_tasks(run_id,surname,status,decision,reason,origins,evidence_kind,contact_count,resolution)
@@ -94,7 +95,7 @@ export async function createScreeningRun(input: {
     )
     await client.query(`INSERT INTO audit_events(actor_user_id,congregation_id,action,target_type,target_id,metadata)
       VALUES($1,$2,'screening.created','screening_run',$3,$4::jsonb)`,
-      [input.userId,input.congregationId,id,JSON.stringify({ packageIds: input.packageIds, lookupLimit: input.lookupLimit, useLuna: input.useLuna })])
+      [input.userId,input.congregationId,id,JSON.stringify({ packageIds: input.packageIds, lookupLimit: input.lookupLimit, useLuna: input.useLuna, researchModel: input.researchModel ?? DEFAULT_SCREENING_MODEL })])
     await client.query("COMMIT")
     return { id, status, generation: 1, existing: false }
   } catch (error) { await client.query("ROLLBACK"); throw error }
@@ -255,7 +256,7 @@ export async function processScreeningStep(runId: string, generation: number): P
   const started = Date.now()
   let origins: Awaited<ReturnType<typeof researchSurnameOrigins>>
   try {
-    origins = await researchSurnameOrigins(task.surname, process.env.OPENROUTER_API_KEY!, 8)
+    origins = await researchSurnameOrigins(task.surname, process.env.OPENROUTER_API_KEY!, 8, run.research_model ?? DEFAULT_SCREENING_MODEL)
   } catch (error) {
     // Keep private contact data, provider response bodies and keys out of stored outcomes.
     const elapsed = Date.now() - started
@@ -276,8 +277,8 @@ export async function processScreeningStep(runId: string, generation: number): P
     return { action: "next" }
   }
   const elapsed = Date.now() - started
-  await pool.query(`UPDATE screening_surname_evidence SET origins=$4::jsonb,updated_at=NOW(),lease_until=NULL WHERE surname=$1 AND version=$2 AND lease_token=$3`,
-    [task.surname, SCREENING_VERSION, lease, JSON.stringify(origins)])
+  await pool.query(`UPDATE screening_surname_evidence SET origins=$4::jsonb,research_model=$5,updated_at=NOW(),lease_until=NULL WHERE surname=$1 AND version=$2 AND lease_token=$3`,
+    [task.surname, SCREENING_VERSION, lease, JSON.stringify(origins), run.research_model ?? DEFAULT_SCREENING_MODEL])
   const verdict = screenSurname({ surname: task.surname, dictionary: new Set(), targets: run.target_countries, evidence: { kind: "origin", origins } })
   await pool.query(`UPDATE screening_tasks SET status='done',decision=$4,reason=$5,origins=$6::jsonb,evidence_kind='origin',lease_until=NULL,
       resolution='luna',last_outcome=$7,last_http_status=NULL,last_duration_ms=$8::int,total_duration_ms=total_duration_ms+$8::int,researched_at=NOW()

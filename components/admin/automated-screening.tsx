@@ -41,7 +41,7 @@ const badge: Record<ScreeningDecision, string> = {
 const statuses: Record<Run["status"], string> = { queued: "Queued", running: "Researching", paused: "Paused", completed: "Completed", cancelled: "Ended" }
 const formatCount = (value: number) => value.toLocaleString()
 const formatTime = (value: string) => new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-const resolutionLabels = { dictionary: "Dictionary match", manual_cache: "Reviewed research", evidence_cache: "Saved research", luna: "Luna research", failed: "Needs manual review", not_researched: "No new research" }
+const resolutionLabels = { dictionary: "Dictionary match", manual_cache: "Reviewed research", evidence_cache: "Saved research", luna: "AI web research", failed: "Needs manual review", not_researched: "No new research" }
 
 async function jsonResponse(response: Response) {
   const body = await response.json()
@@ -81,6 +81,8 @@ export function AutomatedScreening({ slug }: { slug: string }) {
   const [useLuna, setUseLuna] = useState(true)
   const [lookupAvailable, setLookupAvailable] = useState(false)
   const [lookupLimit, setLookupLimit] = useState(50)
+  const [researchModels, setResearchModels] = useState<{ id: string; label: string; description: string }[]>([])
+  const [researchModel, setResearchModel] = useState("")
   const [resumeLimit, setResumeLimit] = useState(50)
   const [runId, setRunId] = useState("")
   const [results, setResults] = useState<Results | null>(null)
@@ -103,6 +105,8 @@ export function AutomatedScreening({ slug }: { slug: string }) {
     setSelected(ids => ids.filter(id => data.packages.some((pkg: Package) => pkg.id === id)))
     setRuns(data.runs)
     setLookupAvailable(data.lookupAvailable)
+    setResearchModels(data.researchModels ?? [])
+    setResearchModel(current => current || data.researchModels?.[0]?.id || "")
     if (!initialized.current) {
       initialized.current = true
       if (data.runs[0]) {
@@ -165,10 +169,10 @@ export function AutomatedScreening({ slug }: { slug: string }) {
   async function startRun() {
     setBusy(true); setError(""); setNotice("")
     try {
-      const config = JSON.stringify({ selected, targets, useLuna, lookupLimit })
+      const config = JSON.stringify({ selected, targets, useLuna, lookupLimit, researchModel })
       if (startRequest.current?.config !== config) startRequest.current = { config, id: crypto.randomUUID() }
       const data = await jsonResponse(await fetch(base, { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ requestId: startRequest.current!.id, packageIds: selected, targetCountries: targets, useLuna: useLuna && lookupAvailable, lookupLimit: useLuna && lookupAvailable ? lookupLimit : 0 }) }))
+        body: JSON.stringify({ requestId: startRequest.current!.id, packageIds: selected, targetCountries: targets, useLuna: useLuna && lookupAvailable, lookupLimit: useLuna && lookupAvailable ? lookupLimit : 0, ...(researchModel ? { researchModel } : {}) }) }))
       startRequest.current = null
       chooseRun(data.run.id); setView("results")
       await refreshOverview()
@@ -207,7 +211,7 @@ export function AutomatedScreening({ slug }: { slug: string }) {
   const reviewSelect = (item: Item) => <select aria-label={`Review ${item.contact.firstName} ${item.contact.lastName}, row ${item.source_row} in ${item.package_name}`} className="h-10 w-full rounded-lg border bg-background px-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50" disabled={busy} value={item.override_decision ?? "suggested"} onChange={e => action({ action: "review", itemId: Number(item.id), decision: e.target.value === "suggested" ? null : e.target.value })}><option value="suggested">Use suggestion</option>{Object.entries(labels).map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select>
 
   return <PageFrame eyebrow="Admin tools" title="Automated screening"
-    description="Choose ZIP packages, let the dictionary and Luna do the first pass, then review your results."
+    description="Choose ZIP packages, let the dictionary and AI web research do the first pass, then review your results."
     actions={<Button variant="outline" size="sm" disabled={busy || loading} onClick={() => { setError(""); void Promise.all([refreshOverview(), refreshResults()]).catch(e => setError(e.message)) }}><RefreshCw aria-hidden="true" className="mr-2 h-4 w-4" />Refresh</Button>}>
     {error && <div role="alert" className="mb-5 flex items-start gap-3 rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm"><AlertCircle aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" /><p>{error}</p></div>}
     {notice && <div role="status" className="mb-5 flex items-start gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-4 text-sm"><CheckCircle2 aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" /><p>{notice}</p></div>}
@@ -243,9 +247,10 @@ export function AutomatedScreening({ slug }: { slug: string }) {
           <div className="space-y-5 lg:sticky lg:top-6">
             <Card><CardHeader><p className="text-xs font-semibold uppercase tracking-wider text-primary">Step 2</p><CardTitle className="text-lg">Choose the first pass</CardTitle></CardHeader><CardContent className="space-y-4">
               <fieldset disabled={busy} className="space-y-2"><legend className="sr-only">Research mode</legend>
-                {[{ luna: false, title: "Dictionary & saved research", description: "Use existing matches. No new paid lookups." }, { luna: true, title: "Add Luna research", description: "Research unmatched surnames in the background." }].map(mode => <label key={mode.title} className={cn("flex items-start gap-3 rounded-xl border p-3", researchEnabled === mode.luna ? "border-primary bg-primary/5" : "border-border", mode.luna && !lookupAvailable ? "cursor-not-allowed opacity-50" : "cursor-pointer")}><input type="radio" name="screening-mode" className="mt-1 accent-primary" checked={researchEnabled === mode.luna} disabled={mode.luna && !lookupAvailable} onChange={() => setUseLuna(mode.luna)} /><span><span className="block text-sm font-medium">{mode.title}</span><span className="mt-1 block text-xs leading-relaxed text-muted-foreground">{mode.description}</span></span></label>)}
+                {[{ luna: false, title: "Dictionary & saved research", description: "Use existing matches. No new paid lookups." }, { luna: true, title: "Add AI web research", description: "Research unmatched surnames in the background." }].map(mode => <label key={mode.title} className={cn("flex items-start gap-3 rounded-xl border p-3", researchEnabled === mode.luna ? "border-primary bg-primary/5" : "border-border", mode.luna && !lookupAvailable ? "cursor-not-allowed opacity-50" : "cursor-pointer")}><input type="radio" name="screening-mode" className="mt-1 accent-primary" checked={researchEnabled === mode.luna} disabled={mode.luna && !lookupAvailable} onChange={() => setUseLuna(mode.luna)} /><span><span className="block text-sm font-medium">{mode.title}</span><span className="mt-1 block text-xs leading-relaxed text-muted-foreground">{mode.description}</span></span></label>)}
               </fieldset>
-              {!lookupAvailable && <p className="text-xs text-muted-foreground">Luna is not configured in this environment.</p>}
+              {!lookupAvailable && <p className="text-xs text-muted-foreground">AI web research is not configured in this environment.</p>}
+              {researchEnabled && researchModels.length > 1 && <div className="space-y-2 rounded-xl bg-muted/40 p-3"><label htmlFor="research-model" className="text-sm font-medium">Research model</label><select id="research-model" className="h-10 w-full rounded-lg border bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" value={researchModel} disabled={busy} onChange={e => setResearchModel(e.target.value)}>{researchModels.map(model => <option key={model.id} value={model.id}>{model.label}</option>)}</select><p className="text-xs leading-relaxed text-muted-foreground">{researchModels.find(model => model.id === researchModel)?.description}</p></div>}
               {researchEnabled && <div className="space-y-2 rounded-xl bg-muted/40 p-3"><label htmlFor="new-lookup-limit" className="flex flex-wrap items-center justify-between gap-3 text-sm font-medium">New lookup limit<Input id="new-lookup-limit" type="number" min={1} max={1000} className="w-24 bg-background" value={lookupLimit} disabled={busy} onChange={e => setLookupLimit(Number(e.target.value))} /></label><p className="text-xs leading-relaxed text-muted-foreground">Uses your OpenRouter credits. Retries count toward this limit; the run pauses when it is reached. Only surnames are sent.</p></div>}
               <details className="rounded-xl border p-3"><summary className="cursor-pointer text-sm font-medium">Target countries <span className="font-normal text-muted-foreground">· {targets.length} selected</span></summary><p className="my-3 text-xs leading-relaxed text-muted-foreground">Used to organize sourced surname evidence. A name does not establish a contact’s nationality or language.</p><div className="mb-3 flex gap-4 text-xs"><button type="button" disabled={busy} className="text-primary underline underline-offset-4" onClick={() => setTargets([...SCREENING_COUNTRIES])}>Select all</button><button type="button" disabled={busy} className="text-muted-foreground underline underline-offset-4" onClick={() => setTargets([])}>Clear</button></div><fieldset disabled={busy} className="grid max-h-64 gap-2 overflow-y-auto"><legend className="sr-only">Target countries</legend>{SCREENING_COUNTRIES.map(country => <label key={country} className="flex items-center gap-2 py-0.5 text-sm"><input type="checkbox" className="accent-primary" checked={targets.includes(country)} onChange={e => setTargets(values => e.target.checked ? [...values, country] : values.filter(value => value !== country))} />{country}</label>)}</fieldset></details>
               {!targets.length && <p className="text-xs text-destructive">Select at least one target country.</p>}
