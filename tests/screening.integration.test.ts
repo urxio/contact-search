@@ -320,22 +320,24 @@ describe("admin screening with PostgreSQL", () => {
     expect(state.dispatch).toHaveBeenCalledTimes(1)
     expect((await query("SELECT count(*)::int count FROM screening_runs")).rows[0].count).toBe(1)
   })
-  it("uses the chosen research model, records it on shared evidence and rejects unsupported models", async () => {
+  it("researches with Luna, records it on shared evidence and rejects other models", async () => {
     const { GET, POST } = await import("@/app/api/c/[slug]/admin/screening/route")
     const listed = await (await GET(request("https://search.example/api/runs"), context(randomUUID()))).json()
-    expect(listed.researchModels.map((model: { id: string }) => model.id)).toEqual(["openai/gpt-6-luna", "deepseek/deepseek-v4.1-flash"])
+    expect(listed.researchModels.map((model: { id: string }) => model.id)).toEqual(["openai/gpt-6-luna"])
     await query(`UPDATE contact_packages SET contacts=$1,contact_count=1 WHERE id=1`, [JSON.stringify([contact("Testunmappedalpha")])])
     const base = { packageIds: [1], targetCountries: ["France"], useLuna: true, lookupLimit: 5 }
-    const rejected = await POST(request("https://search.example/api/runs", "POST", { ...base, requestId: randomUUID(), researchModel: "z-ai/glm-5.3:free" }), context(randomUUID()))
-    expect(rejected.status).toBe(400)
+    for (const researchModel of ["deepseek/deepseek-v4.1-flash", "z-ai/glm-5.3:free"]) {
+      const rejected = await POST(request("https://search.example/api/runs", "POST", { ...base, requestId: randomUUID(), researchModel }), context(randomUUID()))
+      expect(rejected.status).toBe(400)
+    }
     expect((await query("SELECT count(*)::int count FROM screening_runs")).rows[0].count).toBe(0)
-    const created = await POST(request("https://search.example/api/runs", "POST", { ...base, requestId: randomUUID(), researchModel: "deepseek/deepseek-v4.1-flash" }), context(randomUUID()))
+    const created = await POST(request("https://search.example/api/runs", "POST", { ...base, requestId: randomUUID() }), context(randomUUID()))
     expect(created.status).toBe(201)
     const run = (await created.json()).run
-    expect(run.research_model).toBe("deepseek/deepseek-v4.1-flash")
+    expect(run.research_model).toBe("openai/gpt-6-luna")
     await work(run.id)
-    expect(state.research).toHaveBeenCalledWith("testunmappedalpha", "test-only", 8, "deepseek/deepseek-v4.1-flash")
-    expect((await query("SELECT research_model FROM screening_surname_evidence WHERE surname='testunmappedalpha'")).rows[0].research_model).toBe("deepseek/deepseek-v4.1-flash")
+    expect(state.research).toHaveBeenCalledWith("testunmappedalpha", "test-only", 8, "openai/gpt-6-luna")
+    expect((await query("SELECT research_model FROM screening_surname_evidence WHERE surname='testunmappedalpha'")).rows[0].research_model).toBe("openai/gpt-6-luna")
   })
   it("rejects cross-origin state changes before creating or controlling a run", async () => {
     const { POST } = await import("@/app/api/c/[slug]/admin/screening/route")
