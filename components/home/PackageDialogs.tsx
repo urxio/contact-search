@@ -140,7 +140,7 @@ export function ScreeningMix({ counts }: { counts: { keep: number; review: numbe
   )
 }
 
-type ExcelFilter = { id: string; label: string; test: (row: PackageRow) => boolean }
+export type ExcelFilter = { id: string; label: string; test: (row: PackageRow) => boolean }
 
 const SORT_LABELS = { recent: "Most recent", name: "Name A–Z", zip: "ZIP code" } as const
 type SortKey = keyof typeof SORT_LABELS
@@ -156,16 +156,23 @@ function rowTime(row: PackageRow) {
   return raw ? new Date(raw).getTime() || 0 : 0
 }
 
-function ExcelBrowser({ rows, filters, renderRow, searchLabel, placeholder = "Search name, member, or ZIP" }: {
+export function ExcelBrowser({ rows, filters, renderRow, searchLabel, placeholder = "Search name, member, or ZIP", grid = false, pageSize = PAGE_SIZE, emptyText = "Excels you can access will appear here.", defaultSort = "recent" }: {
   rows: PackageRow[]
   filters: ExcelFilter[]
   renderRow: (row: PackageRow) => React.ReactNode
   searchLabel: string
   placeholder?: string
+  /** Show rows as compact cards in a grid instead of a divided list. */
+  grid?: boolean
+  pageSize?: number
+  emptyText?: string
+  defaultSort?: SortKey
 }) {
+  const PAGE_SIZE = pageSize
+  const listClass = grid ? "grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" : "divide-y rounded-xl border"
   const [search, setSearch] = useState("")
   const [filterId, setFilterId] = useState("all")
-  const [sort, setSort] = useState<SortKey>("recent")
+  const [sort, setSort] = useState<SortKey>(defaultSort)
   const [shown, setShown] = useState(PAGE_SIZE)
   const [grouped, setGrouped] = useState(false)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
@@ -238,15 +245,15 @@ function ExcelBrowser({ rows, filters, renderRow, searchLabel, placeholder = "Se
                   <Badge variant="secondary">{groupRows.length}</Badge>
                   {availableCount ? <span className="text-xs text-muted-foreground">{availableCount} available</span> : null}
                 </button>
-                {open ? <div className="divide-y border-t">{groupRows.map((row) => renderRow(row))}</div> : null}
+                {open ? <div className={grid ? `${listClass} border-t p-2` : "divide-y border-t"}>{groupRows.map((row) => renderRow(row))}</div> : null}
               </section>
             )
           })}
         </div>
       ) : page.length && !grouped ? (
-        <div className="divide-y rounded-xl border">{page.map((row) => renderRow(row))}</div>
+        <div className={listClass}>{page.map((row) => renderRow(row))}</div>
       ) : (
-        <div className="rounded-2xl border border-dashed bg-muted/20 px-6 py-8 text-center"><Archive className="mx-auto h-6 w-6 text-muted-foreground" aria-hidden="true" /><p className="mt-3 text-base font-semibold">{rows.length ? "No Excels match" : "No Excels yet"}</p><p className="mx-auto mt-1 max-w-md text-sm font-normal leading-relaxed text-muted-foreground">{rows.length ? "Try another name, member, or ZIP code, or clear the filters." : "Excels you can access will appear here."}</p></div>
+        <div className="rounded-2xl border border-dashed bg-muted/20 px-6 py-8 text-center"><Archive className="mx-auto h-6 w-6 text-muted-foreground" aria-hidden="true" /><p className="mt-3 text-base font-semibold">{rows.length ? "No Excels match" : "No Excels yet"}</p><p className="mx-auto mt-1 max-w-md text-sm font-normal leading-relaxed text-muted-foreground">{rows.length ? "Try another name, member, or ZIP code, or clear the filters." : emptyText}</p></div>
       )}
       {!grouped && results.length > shown ? <Button variant="outline" className="h-10 w-full rounded-xl" onClick={() => setShown((count) => count + PAGE_SIZE)}>Show {Math.min(PAGE_SIZE, results.length - shown)} more <span className="ml-1 font-normal text-muted-foreground">({(results.length - shown).toLocaleString()} remaining)</span></Button> : null}
     </div>
