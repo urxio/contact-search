@@ -5,7 +5,6 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { ContactTable } from "@/components/home/ContactTable"
 import { ContactGrid } from "@/components/home/ContactGrid"
 import { OriginBottomBar } from "@/components/home/OriginBottomBar"
-import { flagForCountry } from "@/lib/country-flags"
 import type { EnhancedContact } from "@/types/contact"
 
 const contact: EnhancedContact = {
@@ -129,8 +128,8 @@ describe("Origin contact UI", () => {
       onRefresh: vi.fn(), onOpenForebears: vi.fn(), onClose: vi.fn(),
     }))
     expect(markup).toContain("Possible origins")
-    expect(markup).toContain("🇫🇷")
-    expect(markup).toContain(flagForCountry("England"))
+    expect(markup).toContain('src="/flags/fr.svg"')
+    expect(markup).toContain('src="/flags/gb-eng.svg"')
     expect(markup).toContain('href="https://example.org/names/dupont"')
     expect(markup).toContain("Research again")
     expect(markup).toContain("Open Forebears")

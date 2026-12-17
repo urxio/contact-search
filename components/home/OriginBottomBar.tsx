@@ -3,7 +3,7 @@
 import React from "react"
 import { ExternalLink, Globe2, Loader2, RefreshCw, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { flagForCountry } from "@/lib/country-flags"
+import { flagImageForCountry } from "@/lib/country-flags"
 import { forebearsSurnameUrl } from "@/lib/surname-countries"
 import type { SurnameOriginEntry } from "@/lib/surname-origins"
 
@@ -79,12 +79,12 @@ export function OriginBottomBar({ contactName, surname, entry, loading, error, p
               <p className="text-sm font-medium">Possible origins</p>
               <div className="mt-2 grid gap-3 md:grid-cols-2">
                 {entry.origins.map((origin, index) => {
-                  const flag = flagForCountry(origin.country)
+                  const flag = flagImageForCountry(origin.country)
                   return (
                     <section key={`${origin.country}-${index}`} className="origin-glass-card min-w-0 rounded-xl border p-4">
                       <div className="flex items-center gap-3">
                         <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border bg-background/60 text-2xl leading-none shadow-sm">
-                          {flag || <Globe2 className="h-5 w-5 text-muted-foreground" />}
+                          {flag ? <FlagImage src={flag} /> : <Globe2 className="h-5 w-5 text-muted-foreground" />}
                         </span>
                         <div className="min-w-0">
                           <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Possible origin {index + 1}</p>
@@ -141,5 +141,16 @@ export function OriginBottomBar({ contactName, surname, entry, loading, error, p
         </div>
       </div>
     </aside>
+  )
+}
+
+function FlagImage({ src }: { src: string }) {
+  const [failed, setFailed] = React.useState(false)
+  if (failed) return <Globe2 className="h-5 w-5 text-muted-foreground" />
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={src} alt="" width={28} height={21} loading="lazy"
+      className="h-[21px] w-7 rounded-[3px] object-cover shadow-sm ring-1 ring-black/10"
+      onError={() => setFailed(true)} />
   )
 }

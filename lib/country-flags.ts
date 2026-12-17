@@ -5,11 +5,17 @@ function normalizeCountryName(name: string): string {
 
 const countryCodes = new Map<string, string>()
 
+// Retired or placeholder codes that share a name with a current country
+// (for example SU "Russia" or YU "Serbia"); they must never win the lookup.
+const retiredCodes = new Set(["AN", "BU", "CS", "DD", "DY", "EZ", "FX", "HV", "NH", "QO", "RH", "SU",
+  "TP", "UK", "VD", "XA", "XB", "YD", "YU", "ZR", "ZZ"])
+
 if (typeof Intl.DisplayNames === "function") {
   const regionNames = new Intl.DisplayNames(["en"], { type: "region" })
   for (let first = 65; first <= 90; first++) {
     for (let second = 65; second <= 90; second++) {
       const code = String.fromCharCode(first, second)
+      if (retiredCodes.has(code)) continue
       const name = regionNames.of(code)
       if (name && name !== code) countryCodes.set(normalizeCountryName(name), code)
     }
@@ -23,21 +29,23 @@ for (const [name, code] of Object.entries({
   "cote d ivoire": "CI", turkey: "TR", "viet nam": "VN", burma: "MM",
 })) countryCodes.set(name, code)
 
-const subdivisionTags: Record<string, string> = {
-  england: "gbeng",
-  scotland: "gbsct",
-  wales: "gbwls",
+const subdivisionCodes: Record<string, string> = {
+  england: "gb-eng",
+  scotland: "gb-sct",
+  wales: "gb-wls",
+  "northern ireland": "gb-nir",
 }
 
-export function flagForCountry(country: string): string | null {
+/** Lowercase flag file code, e.g. "fr" or "gb-eng", or null when unknown. */
+export function flagCodeForCountry(country: string): string | null {
   const normalized = normalizeCountryName(country)
-  const subdivisionTag = subdivisionTags[normalized]
-  if (subdivisionTag) {
-    return String.fromCodePoint(0x1f3f4,
-      ...[...subdivisionTag].map((letter) => 0xe0061 + letter.charCodeAt(0) - 97), 0xe007f)
-  }
+  const subdivision = subdivisionCodes[normalized]
+  if (subdivision) return subdivision
+  return countryCodes.get(normalized)?.toLowerCase() ?? null
+}
 
-  const code = countryCodes.get(normalized)
-  if (!code) return null
-  return [...code].map((letter) => String.fromCodePoint(0x1f1e6 + letter.charCodeAt(0) - 65)).join("")
+/** Image path of the flag. Images, not emoji: Windows has no flag emoji. */
+export function flagImageForCountry(country: string): string | null {
+  const code = flagCodeForCountry(country)
+  return code ? `/flags/${code}.svg` : null
 }
