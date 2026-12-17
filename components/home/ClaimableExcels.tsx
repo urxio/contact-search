@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { isClaimableByViewer, type PackageRow, ScreeningMix, value } from "@/components/home/PackageDialogs"
 
-const PAGE_SIZE = 9
+const PAGE_SIZE = 16
 
 function isAssignedToViewer(row: PackageRow) {
   return Boolean(value<boolean>(row, "isAssignedToViewer", "is_assigned_to_viewer")) && row.state === "assigned"
@@ -64,7 +64,7 @@ export function ClaimableExcels({ slug, onPick }: { slug: string; onPick: (row: 
 
   if (!rows.length) {
     return (
-      <section className="admin-card rounded-2xl px-6 py-14 text-center">
+      <section className="admin-card rounded-2xl px-6 py-8 text-center">
         <Inbox className="mx-auto h-8 w-8 text-muted-foreground" aria-hidden="true" />
         <h2 className="mt-3 text-lg font-semibold">No Excels available right now</h2>
         <p className="mx-auto mt-1 max-w-md text-sm text-muted-foreground">Your admins haven&apos;t shared any new ones yet. Check back later, or ask an admin to assign you one.</p>
@@ -73,45 +73,48 @@ export function ClaimableExcels({ slug, onPick }: { slug: string; onPick: (row: 
   }
 
   return (
-    <section aria-labelledby="claimable-excels-title" className="admin-card rounded-2xl p-5 sm:p-7">
-      <h2 id="claimable-excels-title" className="text-xl font-semibold">Pick an Excel to work on</h2>
-      <p className="mt-1 text-sm text-muted-foreground">Claim one and it opens right here. It stays yours until you submit it for review.</p>
-
-      <div className="mt-5 flex flex-wrap items-center gap-2">
+    <section aria-labelledby="claimable-excels-title" className="admin-card rounded-2xl p-4 sm:p-5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <div className="mr-auto min-w-0">
+          <h2 id="claimable-excels-title" className="text-base font-semibold">Pick an Excel to work on</h2>
+          <p className="text-xs text-muted-foreground">Claim one and it opens right here. It stays yours until you submit it for review.</p>
+        </div>
         <div className="flex gap-1.5" role="group" aria-label="Filter Excels">
           {([["all", "All", rows.length], ["screened", "Screened", screenedCount]] as const).map(([id, label, count]) =>
             id === "screened" && !count ? null : (
               <button key={id} type="button" aria-pressed={filter === id} onClick={() => { setFilter(id); setShown(PAGE_SIZE) }}
-                className={`inline-flex min-h-9 items-center gap-1 rounded-full border px-3.5 text-xs font-medium transition-colors ${filter === id ? "border-primary bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted/50"}`}>
+                className={`inline-flex min-h-8 items-center gap-1 rounded-full border px-3 text-xs font-medium transition-colors ${filter === id ? "border-primary bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted/50"}`}>
                 {id === "screened" ? <Sparkles className="h-3 w-3" aria-hidden="true" /> : null}{label} <span className="font-normal opacity-80">{count}</span>
               </button>
             ))}
         </div>
         {rows.length > PAGE_SIZE ? (
-          <div className="relative ml-auto w-full sm:w-64">
+          <div className="relative w-full sm:w-56">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
-            <Input value={search} onChange={(event) => { setSearch(event.target.value); setShown(PAGE_SIZE) }} placeholder="Search city or ZIP" aria-label="Search Excels you can claim" className="admin-field h-9 pl-9" />
+            <Input value={search} onChange={(event) => { setSearch(event.target.value); setShown(PAGE_SIZE) }} placeholder="Search city or ZIP" aria-label="Search Excels you can claim" className="admin-field h-8 pl-9 text-sm" />
           </div>
         ) : null}
       </div>
 
       {visible.length ? (
-        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {visible.slice(0, shown).map((row) => {
             const assigned = isAssignedToViewer(row)
             const count = value<number>(row, "contactCount", "contact_count") ?? 0
             const pageStart = row.segment?.pageStart ?? value<number>(row, "pageStart", "page_start")
             const pageEnd = row.segment?.pageEnd ?? value<number>(row, "pageEnd", "page_end")
             return (
-              <article key={row.id} className="flex min-w-0 flex-col gap-2 rounded-xl border bg-background p-4 transition-colors hover:border-primary/50">
+              <article key={row.id} className="flex min-w-0 flex-col gap-1 rounded-lg border bg-background p-2.5 transition-colors hover:border-primary/50">
                 <div className="flex items-start justify-between gap-2">
-                  <h3 className="min-w-0 break-words text-sm font-semibold [overflow-wrap:anywhere]">{row.name}</h3>
+                  <h3 className="min-w-0 truncate text-sm font-semibold" title={row.name}>{row.name}</h3>
                   {assigned ? <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">Assigned to you</span>
                     : row.screening ? <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-semibold text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-300"><Sparkles className="h-3 w-3" aria-hidden="true" />Screened</span> : null}
                 </div>
                 <p className="text-xs text-muted-foreground">{count.toLocaleString()} people{pageStart && pageEnd ? ` · pages ${pageStart}–${pageEnd}` : ""}</p>
-                {row.screening ? <ScreeningMix counts={row.screening.counts} /> : <p className="text-xs text-muted-foreground">{assigned ? "An admin picked this one for you" : "Not screened yet"}</p>}
-                <Button className="admin-primary-button mt-auto h-10 rounded-lg" onClick={() => onPick(row)}>{assigned ? "Open" : "Claim and start"}</Button>
+                <div className="flex items-end gap-2">
+                  <div className="min-w-0 flex-1 [&>div]:mt-0">{row.screening ? <ScreeningMix counts={row.screening.counts} /> : <p className="text-[11px] text-muted-foreground">{assigned ? "Picked for you by an admin" : "Not screened yet"}</p>}</div>
+                  <Button size="sm" className="admin-primary-button h-8 shrink-0 rounded-md px-3" onClick={() => onPick(row)}>{assigned ? "Open" : "Claim"}</Button>
+                </div>
               </article>
             )
           })}
@@ -121,7 +124,7 @@ export function ClaimableExcels({ slug, onPick }: { slug: string; onPick: (row: 
       )}
 
       {visible.length > shown ? (
-        <Button variant="outline" className="mt-4 h-10 w-full rounded-xl" onClick={() => setShown((value) => value + PAGE_SIZE)}>
+        <Button variant="outline" className="mt-3 h-9 w-full rounded-lg" onClick={() => setShown((value) => value + PAGE_SIZE)}>
           Show {Math.min(PAGE_SIZE, visible.length - shown)} more <span className="ml-1 font-normal text-muted-foreground">({(visible.length - shown).toLocaleString()} remaining)</span>
         </Button>
       ) : null}
