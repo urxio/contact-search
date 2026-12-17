@@ -25,7 +25,7 @@ export type PendingPackageUpload = {
   pageEnd?: number
 }
 
-type PackageRow = {
+export type PackageRow = {
   id: number
   name: string
   visibility: "shared" | "private"
@@ -95,6 +95,8 @@ type Props = {
   browseOpen: boolean
   preferredPackageId?: number | null
   canManagePackages?: boolean
+  /** Ask to claim or open this Excel from outside the browser (the Search page list). New object = new request. */
+  openRequest?: { row: PackageRow } | null
   onBrowseOpenChange: (open: boolean) => void
   onPackageReleased: (packageId: number) => void
   beforePackageRelease: (packageId: number) => Promise<void>
@@ -105,11 +107,11 @@ type Props = {
   beforeDraftReplacement: () => Promise<number>
 }
 
-function value<T>(row: PackageRow, camel: keyof PackageRow, snake: keyof PackageRow): T {
+export function value<T>(row: PackageRow, camel: keyof PackageRow, snake: keyof PackageRow): T {
   return (row[camel] ?? row[snake]) as T
 }
 
-function isClaimableByViewer(row: PackageRow) {
+export function isClaimableByViewer(row: PackageRow) {
   return row.visibility === "shared" &&
     !Boolean(value<boolean>(row, "isMine", "is_mine")) &&
     row.state === "available"
@@ -124,7 +126,7 @@ const PILL_ACCENT = "bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blu
 const PILL_NEUTRAL = "border bg-muted/40 text-muted-foreground"
 
 // Share of Keep / Review / Low priority rows in a screened package, with the exact counts.
-function ScreeningMix({ counts }: { counts: { keep: number; review: number; low_priority: number } }) {
+export function ScreeningMix({ counts }: { counts: { keep: number; review: number; low_priority: number } }) {
   const total = Math.max(1, counts.keep + counts.review + counts.low_priority)
   return (
     <div className="mt-1.5 max-w-xs">
@@ -260,6 +262,7 @@ export function PackageDialogs({
   browseOpen,
   preferredPackageId,
   canManagePackages = false,
+  openRequest = null,
   onBrowseOpenChange,
   onPackageReleased,
   beforePackageRelease,
@@ -291,6 +294,9 @@ export function PackageDialogs({
   const [editName, setEditName] = useState("")
   const [editVisibility, setEditVisibility] = useState<"shared" | "private">("shared")
   const handledPreferredPackage = useRef<number | null>(null)
+  // True while the claim confirmation was opened from the Search page list, so
+  // Cancel returns there instead of popping the Browse Excels dialog open.
+  const openedInline = useRef(false)
   const zipPickerRef = useRef<HTMLDivElement>(null)
   const zipInputRef = useRef<HTMLInputElement>(null)
 
@@ -365,6 +371,12 @@ export function PackageDialogs({
       setLoadingPackages(false)
     }
   }
+
+  useEffect(() => {
+    if (!openRequest) return
+    openedInline.current = true
+    setPackageToOpen(openRequest.row)
+  }, [openRequest])
 
   useEffect(() => {
     if (browseOpen) void refreshPackages()
@@ -602,7 +614,7 @@ export function PackageDialogs({
         </div>
         <div className="flex flex-wrap items-center gap-1.5 sm:shrink-0">{row.screening ? <span className={`${PILL} inline-flex items-center gap-1 bg-indigo-100 text-indigo-800 dark:bg-indigo-900/40 dark:text-indigo-300`}><Sparkles className="h-3 w-3" aria-hidden="true" />Screened</span> : null}{row.visibility === "private" || !isOwnExcel(row) ? <span className={`${PILL} ${PILL_NEUTRAL}`}>{row.visibility === "private" ? "Private" : "Shared"}</span> : null}{isAssignedToViewer ? <span className={`${PILL} ${PILL_ACCENT}`}>Assigned to you</span> : null}<span className={`${PILL} capitalize ${row.state === "available" ? PILL_SUCCESS : row.state === "in_progress" ? PILL_WARNING : row.state === "assigned" ? PILL_ACCENT : PILL_NEUTRAL}`}>{packageStatus}</span></div>
         <div className="flex items-center gap-2 sm:shrink-0 sm:justify-end">
-          {!assignedToAnotherMember ? <Button className="h-10 flex-1 rounded-lg px-4 sm:h-9 sm:flex-none" disabled={!canOpen || busy} onClick={() => { onBrowseOpenChange(false); setPackageToOpen(row) }}>{openLabel}</Button> : null}
+          {!assignedToAnotherMember ? <Button className="h-10 flex-1 rounded-lg px-4 sm:h-9 sm:flex-none" disabled={!canOpen || busy} onClick={() => { openedInline.current = false; onBrowseOpenChange(false); setPackageToOpen(row) }}>{openLabel}</Button> : null}
           {canManage ? <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-9 w-9 rounded-lg" aria-label={`Manage ${row.name}`}><MoreHorizontal aria-hidden="true" /></Button></DropdownMenuTrigger><DropdownMenuContent align="end" className="w-56 rounded-xl p-2"><DropdownMenuItem className="min-h-11 rounded-lg" onSelect={() => { onBrowseOpenChange(false); setEditingPackage(row); setEditName(row.name); setEditVisibility(row.visibility) }}>Edit details</DropdownMenuItem>{row.canAssign ? <DropdownMenuItem className="min-h-11 rounded-lg" onSelect={() => beginAssign(row)}>Assign or reassign member</DropdownMenuItem> : null}{row.state !== "available" ? <DropdownMenuItem className="min-h-11 rounded-lg" onSelect={() => packageAction(row, "release")}>Unassign & make available</DropdownMenuItem> : null}<DropdownMenuSeparator /><DropdownMenuItem className="min-h-11 rounded-lg text-destructive focus:text-destructive" onSelect={() => { onBrowseOpenChange(false); setPackageToDelete(row) }}>Delete Excel</DropdownMenuItem></DropdownMenuContent></DropdownMenu> : null}
         </div>
       </div>
@@ -760,7 +772,7 @@ export function PackageDialogs({
       </Dialog>
 
       <AlertDialog open={Boolean(packageToOpen)} onOpenChange={(open) => { if (!open) setPackageToOpen(null) }}>
-        <AlertDialogContent className="rounded-2xl"><AlertDialogHeader><AlertDialogTitle>{packageToOpenIsClaim ? (hasDraft ? "Claim and replace your current search?" : "Claim this Excel?") : (hasDraft ? "Replace your current search?" : "Open this Excel?")}</AlertDialogTitle><AlertDialogDescription>{hasDraft ? "Your current search will be replaced with this Excel’s saved progress. Saved contact reviews and notes stay with the Excel when it is handed to another member. Submitted work is not affected." : packageToOpenIsClaim ? "This assigns the Excel to you and restores any saved contact reviews, notes, and research checks." : "This Excel will open with its saved progress. Reviews and notes are preserved for the next member when you release it."}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel className="min-h-11 rounded-xl" onClick={() => onBrowseOpenChange(true)}>Cancel</AlertDialogCancel><AlertDialogAction className="admin-primary-button min-h-11 rounded-xl" disabled={busy} onClick={(event) => { event.preventDefault(); if (packageToOpen) void openPackage(packageToOpen) }}>{busy ? (packageToOpenIsClaim ? "Claiming…" : "Opening…") : (packageToOpenIsClaim ? "Claim Excel" : "Open Excel")}</AlertDialogAction></AlertDialogFooter></AlertDialogContent>
+        <AlertDialogContent className="rounded-2xl"><AlertDialogHeader><AlertDialogTitle>{packageToOpenIsClaim ? (hasDraft ? "Claim and replace your current search?" : "Claim this Excel?") : (hasDraft ? "Replace your current search?" : "Open this Excel?")}</AlertDialogTitle><AlertDialogDescription>{hasDraft ? "Your current search will be replaced with this Excel’s saved progress. Saved contact reviews and notes stay with the Excel when it is handed to another member. Submitted work is not affected." : packageToOpenIsClaim ? "This assigns the Excel to you and restores any saved contact reviews, notes, and research checks." : "This Excel will open with its saved progress. Reviews and notes are preserved for the next member when you release it."}</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel className="min-h-11 rounded-xl" onClick={() => { if (!openedInline.current) onBrowseOpenChange(true) }}>Cancel</AlertDialogCancel><AlertDialogAction className="admin-primary-button min-h-11 rounded-xl" disabled={busy} onClick={(event) => { event.preventDefault(); if (packageToOpen) void openPackage(packageToOpen) }}>{busy ? (packageToOpenIsClaim ? "Claiming…" : "Opening…") : (packageToOpenIsClaim ? "Claim Excel" : "Open Excel")}</AlertDialogAction></AlertDialogFooter></AlertDialogContent>
       </AlertDialog>
 
       <Dialog open={Boolean(editingPackage)} onOpenChange={(open) => { if (!open) { setEditingPackage(null); onBrowseOpenChange(true) } }}>

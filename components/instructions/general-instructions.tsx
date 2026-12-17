@@ -17,14 +17,14 @@ const presentationUrl =
   "https://docs.google.com/presentation/d/1ycSduWrylr_MVjJFY58KAG2TLTpiN7vR_4G7Jdrugww/edit?usp=sharing"
 
 const steps = [
-  ["Open an Excel", "Use Upload Excel for your own file, or Browse Excels to open one assigned to you."],
+  ["Open an Excel", "When nothing is open, the Search page lists the Excels you can claim. Pick one, or use Browse Excels to find one assigned to you."],
   ["Review each contact", "Check the details, fix anything wrong, add notes, and set a status."],
   ["Save your progress", "Work saves as you go. Choose Continue reviewing on Search to pick up later."],
   ["Submit when finished", "Once every contact is reviewed, select Submit for review."],
 ]
 
 const features: { icon: LucideIcon; title: string; body: string }[] = [
-  { icon: FileSpreadsheet, title: "Search and Excels", body: "Upload Excel files with first name, last name, address, city, ZIP code, and phone columns. Browse Excels lets you claim a shared congregation file or open one assigned to you. Use New Session only when you are ready to start different work." },
+  { icon: FileSpreadsheet, title: "Search and Excels", body: "When nothing is open, the Search page lists Excels you can claim; admins can also upload Excel files with first name, last name, address, city, ZIP code, and phone columns. Browse Excels lets you claim a shared congregation file or open one assigned to you. Use New Session only when you are ready to start different work." },
   { icon: Search, title: "Contacts and statuses", body: "Use search and filters to focus on contacts. Mark a contact Potentially French or Not French, or leave it Not checked until reviewed. Detected and Duplicate labels are added by the site to help with review." },
   { icon: CheckCircle2, title: "Notes and corrections", body: "Open a contact to update its information, add notes for your team, and flag an address or phone number that needs updating before you submit." },
   { icon: UsersRound, title: "Team Progress", body: "Open Team Progress from the header to see your congregation’s territory progress. Your completed work contributes to the shared view." },

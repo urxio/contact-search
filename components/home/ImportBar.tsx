@@ -17,6 +17,8 @@ interface ImportBarProps {
   canSubmitForReview?: boolean
   onSubmitForReview?: () => void
   packagesEnabled?: boolean
+  /** Admins upload Excels; members only claim the ones admins share. */
+  canUpload?: boolean
   onBrowsePackages?: () => void
   ownActivePackages?: Array<{ id: number; name: string }>
   assignedPackages?: Array<{ id: number; name: string }>
@@ -44,6 +46,7 @@ export function ImportBar({
   canSubmitForReview = false,
   onSubmitForReview,
   packagesEnabled = false,
+  canUpload = true,
   onBrowsePackages,
   ownActivePackages = [],
   assignedPackages = [],
@@ -74,12 +77,12 @@ export function ImportBar({
         />
 
         {/* Import button */}
-        <Button asChild disabled={isLoading} className="admin-primary-button min-h-11 shrink-0 rounded-xl text-white">
+        {canUpload ? <Button asChild disabled={isLoading} className="admin-primary-button min-h-11 shrink-0 rounded-xl text-white">
           <label htmlFor="excel-upload" className="flex items-center gap-2 cursor-pointer">
             <Upload className="h-4 w-4" aria-hidden="true" />
             <span>{isLoading ? "Loading…" : packagesEnabled ? "Upload Excel" : "Import Excel File"}</span>
           </label>
-        </Button>
+        </Button> : null}
 
         {packagesEnabled ? (
           <Button type="button" variant="outline" className="min-h-11 shrink-0 rounded-xl" onClick={onBrowsePackages}>
@@ -97,9 +100,9 @@ export function ImportBar({
         )}
 
         {/* Column hint */}
-        <p className="text-xs text-gray-400 dark:text-gray-500 hidden sm:block">
+        {canUpload ? <p className="text-xs text-gray-400 dark:text-gray-500 hidden sm:block">
           Columns: First Name · Last Name · Address · City · Zipcode · Phone
-        </p>
+        </p> : null}
 
         {/* New Session */}
         <div className="flex shrink-0 flex-wrap items-center gap-2 sm:ml-auto">

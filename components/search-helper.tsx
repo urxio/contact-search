@@ -36,7 +36,8 @@ import { loadDictionaryIfNeeded, isPotentiallyFrench } from "@/utils/french-name
 import { changeDictionary, MAX_QUICK_DICTIONARY_NAMES, surnamesToAdd, surnamesToRemove } from "@/lib/dictionary-client"
 // Home sub-components
 import { ImportBar } from "@/components/home/ImportBar"
-import { PackageDialogs, type PendingPackageUpload } from "@/components/home/PackageDialogs"
+import { ClaimableExcels } from "@/components/home/ClaimableExcels"
+import { PackageDialogs, type PackageRow, type PendingPackageUpload } from "@/components/home/PackageDialogs"
 import { ExcelColumnsError, readContactsExcel } from "@/lib/contacts-excel"
 import { TerritoryNotes } from "@/components/home/TerritoryNotes"
 import { StatsBar } from "@/components/home/StatsBar"
@@ -153,6 +154,7 @@ export default function SearchHelper({
   const uploadPresetRef = useRef(uploadPreset)
   uploadPresetRef.current = uploadPreset
   const [packageBrowserOpen, setPackageBrowserOpen] = useState(false)
+  const [packageOpenRequest, setPackageOpenRequest] = useState<{ row: PackageRow } | null>(null)
   const [preferredPackageId, setPreferredPackageId] = useState<number | null>(null)
   const [activePackages, setActivePackages] = useState<Array<{ id: number; name: string; state: "assigned" | "in_progress"; isMine: boolean }>>([])
   const [dismissedPackageNotifications, setDismissedPackageNotifications] = useState<Set<number>>(new Set())
@@ -2292,6 +2294,7 @@ export default function SearchHelper({
           browseOpen={packageBrowserOpen}
           preferredPackageId={preferredPackageId}
           canManagePackages={workspace?.canManagePackages === true}
+          openRequest={packageOpenRequest}
           onBrowseOpenChange={handlePackageBrowserOpenChange}
           onPackageReleased={(packageId) => {
             releasedPackageIdRef.current = packageId
@@ -2668,6 +2671,7 @@ export default function SearchHelper({
           canSubmitForReview={contacts.length > 0}
           onSubmitForReview={sendForReview}
           packagesEnabled={Boolean(workspaceSlug)}
+          canUpload={!workspaceSlug || isWorkspaceAdmin}
           onBrowsePackages={() => setPackageBrowserOpen(true)}
           ownActivePackages={activePackages.filter((item) => item.state === "in_progress" && (item.id === activePackageIdRef.current || !dismissedPackageNotifications.has(item.id)))}
           assignedPackages={activePackages.filter((item) => item.state === "assigned" && !dismissedPackageNotifications.has(item.id))}
@@ -2719,6 +2723,11 @@ export default function SearchHelper({
           }}
           onDismissError={() => setError(null)}
         />
+
+        {/* ── Nothing open: Excels the viewer can claim ── */}
+        {workspaceSlug && contacts.length === 0 && !draftSessionLoading && !draftEditBlocked && !isLoading && !pendingPackageUpload ? (
+          <ClaimableExcels slug={workspaceSlug} onPick={(row) => setPackageOpenRequest({ row })} />
+        ) : null}
 
         {/* ── Territory / General Notes ── */}
         {contacts.length > 0 && (
